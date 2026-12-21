@@ -97,17 +97,83 @@ async function verifyClaims(claims, preset, citations=[]){
 const checked=[];
 for(const c of claims.filter(x=>x.checkable).slice(0,8)){
 const known=citations.find(x=>x.known && c.claim.includes(x.law) && c.claim.includes(String(x.article)));
-if(known){checked.push({claimId:c.id,claim:c.claim,query:'法條庫比對',searchOk:true,verdict:'official_source_found',note:'法條庫已收錄，附全國法規資料庫官方條文連結，仍須核對原文',sources:[{title:known.law+'第'+known.article+'條 '+known.title,url:known.officialUrl,host:'law.moj.gov.tw',official:true}]});continue;}
+if(known){checked.push({claimId:c.id,claim:c.claim,query:'法條庫比對',searchOk:true,verdict:'official_candidate_found',support:'not_verified',note:'法條庫已收錄並附官方條文連結；找到來源不等於內容已支持主張，仍須核對原文',sources:[{title:known.law+'第'+known.article+'條 '+known.title,url:known.officialUrl,host:'law.moj.gov.tw',official:true}]});continue;}
 const q=c.claim.replace(/[。！？!?；;]/g,' ').slice(0,80)+(preset==='legal'?' site:law.moj.gov.tw':' 官方');
 const s=await publicSearch(q);
-const official=s.results.filter(r=>r.official);
+const tokens=[...new Set((c.claim.match(/[\u4e00-\u9fff]{2,4}/g)||[]).filter(t=>!/(官方|網站|內容|主張|可以|應該|需要|目前|已經)/.test(t)))];
+const relevant=s.results.filter(r=>tokens.filter(t=>r.title.includes(t)).length>=2);
+const official=relevant.filter(r=>r.official);
 checked.push({claimId:c.id,claim:c.claim,query:q,searchOk:s.ok,
-verdict: official.length?'official_source_found':'unverified',
-note: official.length?'找到官方來源，仍須人工核對原文是否支持主張':'未找到官方來源，標未查證，不得寫成確定',
-sources:(official.length?official:s.results).slice(0,3)});
+verdict: official.length?'official_candidate_found':'unverified',support:'not_verified',
+note: official.length?'找到可能相關的官方來源，但尚未驗證原文是否支持主張':'未找到與主張明確相關的官方來源，標未查證，不得寫成確定',
+sources:official.slice(0,3),candidateSources:s.results.slice(0,3)});
 }
 return checked;
 }
+
+function parseClock(text){
+  const m=text.match(/(上午|早上|中午|下午|傍晚|晚上|晚間)?\s*([0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*(?:點|:|：)\s*([0-9]{1,2}|[一二三四五六七八九十]{1,3})?\s*分?/);
+  if(!m) return null;
+  let h=/^\d+$/.test(m[2])?parseInt(m[2],10):cnToNum(m[2]);
+  let min=m[3]?(/^\d+$/.test(m[3])?parseInt(m[3],10):cnToNum(m[3])):0;
+  if(h==null||min==null) return null;
+  if(/下午|傍晚|晚上|晚間/.test(m[1]||'')&&h<12)h+=12;
+  if(/中午/.test(m[1]||'')&&h<12)h+=12;
+  return h*60+min;
+}
+function fmtClock(min){return String(Math.floor(min/60)).padStart(2,'0')+':'+String(min%60).padStart(2,'0');}
+function parseAmount(text){
+  const m=text.match(/([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九十百千萬兩]+)\s*(萬|千)?\s*元?/);
+  if(!m)return null; let v=/^[0-9.]+$/.test(m[1])?parseFloat(m[1]):cnToNum(m[1]); if(v==null)return null;
+  if(m[2]==='萬'&&!/萬/.test(m[1]))v*=10000; if(m[2]==='千'&&!/千/.test(m[1]))v*=1000; return v;
+}
+function detectContradictions(content,add){
+  const ss=sentences(content);
+  // Negation vs later affirmation (reply/admit/pay/attend etc.)
+  const actions=['回覆','承認','付款','出席','簽名','同意','收到','退還','入場'];
+  for(const a of actions){
+    const neg=ss.find(s=>new RegExp(`(沒有|未|不曾|尚未)${a}`).test(s));
+    const pos=ss.find(s=>s!==neg&&s.includes(a)&&!new RegExp(`(沒有|未|不曾|尚未)${a}`).test(s));
+    if(neg&&pos) add('must-fix',`內文矛盾：前句稱未${a}，後句卻稱已${a}`,neg+'／'+pos,'核對事實，統一前後敘述並保留證據來源');
+  }
+  // Entity role swap / reassignment
+  const roles={};
+  for(const s of ss){
+    for(const m of s.matchAll(/([甲乙丙丁戊己]|[A-Za-z][A-Za-z0-9_-]*|房東|房客|賣方|買方|雇主|員工|債權人|債務人)\s*(?:是|為|擔任)\s*([^，。；、\s]{2,8})/g)){
+      const ent=m[1],role=m[2].replace(/^(一位|一名)/,'');
+      if(roles[ent]&&roles[ent].role!==role) add('must-fix',`內文矛盾：${ent}的身分前後不一致（${roles[ent].role}／${role}）`,roles[ent].sentence+'／'+s,'核對人物身分，統一稱謂與權利義務主體');
+      else roles[ent]={role,sentence:s};
+    }
+  }
+  // Closing time vs entry/visit time
+  let close=null,closeS='';
+  for(const s of ss){ if(/(關門|閉館|打烊|結束營業|停止入場)/.test(s)){const t=parseClock(s); if(t!=null){close=t;closeS=s;}} }
+  if(close!=null) for(const s of ss){ if(/(入場|進場|參觀|抵達|前往|安排)/.test(s)&&s!==closeS){const t=parseClock(s); if(t!=null&&t>=close) add('must-fix',`內文矛盾：${fmtClock(close)}關門，卻安排${fmtClock(t)}入場／參觀`,closeS+'／'+s,'改至關門前並預留參觀時間，或更換景點');}}
+  // Dietary restrictions vs menu
+  const diet=[
+    {ban:/(不吃|忌口|過敏|避免)[^。；]{0,8}海鮮|海鮮過敏/,food:/(蝦|蟹|魚|貝|蛤|蚵|章魚|魷魚|海鮮)/,label:'海鮮'},
+    {ban:/(不吃|忌口|過敏|避免)[^。；]{0,8}(豬肉|牛肉|羊肉|雞肉)/,food:/(豬排|牛肉麵|羊肉|雞排|肉包|香腸)/,label:'肉類'},
+    {ban:/吃素|素食者|全素|蛋奶素/,food:/(蝦|蟹|魚|豬|牛|羊|雞|肉包|香腸|海鮮)/,label:'葷食'},
+    {ban:/(不吃|忌口|過敏)[^。；]{0,8}(花生|堅果|牛奶|蛋)/,food:/(花生|堅果|牛奶|起司|蛋糕|蛋)/,label:'過敏原'}
+  ];
+  for(const d of diet){const b=ss.find(s=>d.ban.test(s)); const f=ss.find(s=>s!==b&&d.food.test(s)&&/(吃|餐|飯|麵|安排|點|買)/.test(s)); if(b&&f)add('must-fix',`內文矛盾：飲食限制為避開${d.label}，卻安排相關食物`,b+'／'+f,'更換餐點並再次核對旅客飲食限制');}
+  // Transfer feasibility: start time + travel duration > transport time
+  let start=null,startS='',dur=null,durS='';
+  for(const s of ss){
+    if(/(下班|出發|離開|結束)/.test(s)){const t=parseClock(s); if(t!=null){start=t;startS=s;}}
+    const dm=s.match(/(?:需|需要|約|花)\s*([0-9]+|[一二三四五六七八九十]+)\s*分鐘/);
+    if(dm){dur=/^\d+$/.test(dm[1])?parseInt(dm[1],10):cnToNum(dm[1]); durS=s;}
+  }
+  if(start!=null&&dur!=null) for(const s of ss){ if(/(搭車|搭乘|火車|高鐵|公車|捷運|班機|出發)/.test(s)){let t=parseClock(s); if(t!=null&&start>=720&&t<720)t+=720; if(t!=null&&start+dur>t)add('must-fix',`內文矛盾：${fmtClock(start)}出發／下班，移動需${dur}分鐘，最早${fmtClock(start+dur)}抵達，卻安排${fmtClock(t)}搭乘`,startS+'／'+durS+'／'+s,'改搭較晚班次或提早出發，並保留轉乘緩衝');}}
+  // Partial refund vs all refunded
+  const totalM=content.match(/(?:押金|總額|總價|金額)[^。；]{0,12}?([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九十百千萬兩]+)\s*(萬|千)?\s*元?/);
+  const partM=content.match(/(?:已退|退還|退回|返還)[^。；]{0,8}?([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九十百千萬兩]+)\s*(萬|千)?\s*元?/);
+  if(totalM&&partM&&/(全部退還|全數退還|全額退還|全部返還)/.test(content)){
+    const total=parseAmount(totalM[0].replace(/押金|總額|總價|金額/g,'')); const part=parseAmount(partM[0].replace(/已退|退還|退回|返還/g,''));
+    if(total&&part&&part<total)add('must-fix',`內文矛盾：總額${total}元僅退${part}元，卻稱全部退還`,totalM[0]+'／'+partM[0],'修正退款金額或刪除全部退還敘述，列明差額與理由');
+  }
+}
+
 async function review(input){
 const content=String(input.content||'').trim();
 const preset=input.preset||'general';
@@ -118,12 +184,13 @@ const findings=[]; let n=0;
 const add=(level,issue,quote,fix)=>findings.push({id:'F-'+String(++n).padStart(3,'0'),level,issue,quote:quote||'',fix:fix||''});
 for(const s of sentences(content)){
 const hits=ABSOLUTE.filter(w=>s.includes(w));
-if(hits.length) add('must-fix','絕對詞／確定性措辭：'+hits.join('、'),s,'改為有條件敘述，列適用範圍與例外，並附官方來源');
+if(hits.length) add('nice-to-have','絕對詞提示：'+hits.join('、')+'（本身不代表錯誤，須核對適用範圍）',s,'若有例外，改為有條件敘述並列適用範圍；若敘述正確可保留');
 if(/免費/.test(s)&&/(收費|門票|票價|\d+\s*元)/.test(content)) add('must-fix','免費與收費敘述可能矛盾',s,'核對官方票價，區分免費時段與一般票價');
 if(/(無休|每天開放)/.test(s)&&/(公休|休館|休息日)/.test(content)) add('must-fix','無休與公休敘述矛盾',s,'核對官方營業時間與公休日');
 const walk=s.match(/走路\s*(\d+)\s*分鐘/);
 if(walk && Number(walk[1])<=5 && /(夜市|車站|機場|捷運)/.test(s)) add('must-fix','步行時間疑似過短，須查距離與路線',s,'查地圖距離與步行路線，改搭車或修正時間');
 }
+detectContradictions(content,add);
 for(const trap of LAW_DATA.traps){
 const m=content.match(new RegExp(trap.pattern));
 if(m) add('must-fix',trap.issue+'（'+trap.law+'）',m[0],'依官方條文修正，附 law.moj.gov.tw 連結');
@@ -148,16 +215,17 @@ const nice=findings.filter(f=>f.level==='nice-to-have');
 let score=Math.max(0,100-must.length*18-nice.length*3);
 let status='ready';
 if(must.length){status='blocked'; score=Math.min(Math.max(score,40),49);} // anchor: core error but salvageable 40-49
-else if(coverage<60){status='insufficient_evidence'; score=Math.min(score,79);}
-else if(nice.length||coverage<90||verification.some(v=>v.verdict==='unverified')){status='pending';}
-const confidence=Math.round(coverage*0.6 + (verification.some(v=>v.verdict==='official_source_found')?40:10));
+else if(factCheck&&coverage<60){status='insufficient_evidence'; score=Math.min(score,79);}
+else if(nice.length||coverage<90||verification.some(v=>v.verdict==='unverified')){status='pending'; score=Math.min(score,79);}
+const supportedRatio=verification.length?verification.filter(v=>v.support==='supported').length/verification.length:0;
+const confidence=verification.length?Math.min(59,Math.round(coverage*0.3+supportedRatio*70)):30;
 const revision=[
 '請依下列審查意見修訂全文，保留正確部分，不得刪除必要內容。',
 ...must.map(f=>`${f.issue}｜原文：${f.quote}｜修正：${f.fix}`),
 ...nice.map(f=>`${f.issue}｜修正：${f.fix}`),
 '未查證主張改弱確定性措辭並標待確認；法條附 law.moj.gov.tw 官方連結。'
 ].join('\n');
-return {status,score,coverage,confidence:Math.min(confidence,100),preset,
+return {status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,confidence,preset,
 checkedAt:new Date().toISOString(),elapsedMs:Date.now()-started,
 mustFix:must,niceToHave:nice,citations,claims,verification,revisionInstruction:revision,
 disclaimer:'規則審查與公開搜尋查證，不用 AI 金鑰；官方來源仍須人工核對原文，法律醫療財務個案請諮詢專業人士。'};
