@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.18';
+const VERSION='2026-12-21.19';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -39,7 +39,7 @@ const ctrl=new AbortController(); const t=setTimeout(()=>ctrl.abort(),ms);
 try{
 const r=await fetch(url,{signal:ctrl.signal,headers:{'User-Agent':'AI-Review-Workbench/1.0 (official-source check)'}});
 const text=await r.text();
-return {ok:r.ok,status:r.status,url:r.url,text:text.slice(0,200000)};
+return {ok:r.ok,status:r.status,url:r.url,text:text.slice(0,800000)};
 }catch(e){return {ok:false,status:0,url,error:String(e.message||e),text:''};}
 finally{clearTimeout(t);}
 }
@@ -206,7 +206,7 @@ function detectContradictions(content,add){
     [/月亮[^。；]{0,10}(自己|本身)發光/,'月亮主要反射太陽光，不是自己發光'],
     [/四季[^。；]{0,16}地球[^。；]{0,8}距離太陽[^。；]{0,8}(遠近|變化)造成/,'四季主要由地軸傾斜造成，不是日地距離遠近'],
     [/彎月[^。；]{0,16}(月食|地球影子)|月相[^。；]{0,24}地球的?影子[^。；]{0,16}造成/,'月相由日地月相對位置造成，彎月不表示正在月食'],
-    [/蒸發[^。；]{0,20}(分解|拆解)[^。；]{0,12}(氧原子|氫原子)|水分子[^。；]{0,12}永久分解/,'蒸發是液態水轉為水蒸氣，水分子不分解成原子'],[/水星[^。；]{0,12}最熱|水星表面[^。；]{0,12}比金星熱/,'金星是太陽系最熱行星，不是水星'],[/火星[^。；]{0,8}(三顆|3顆|三個)衛星/,'火星有兩顆衛星'],[/九大行星|太陽系有九顆行星/,'太陽系有八顆行星，冥王星為矮行星'],[/凝結[^。；]{0,16}蒸發|蒸發[^。；]{0,16}變成液態/,'蒸發與凝結方向相反'],
+    [/蒸發[^。；]{0,20}(分解|拆解)[^。；]{0,12}(氧原子|氫原子)|水分子[^。；]{0,12}永久分解/,'蒸發是液態水轉為水蒸氣，水分子不分解成原子'],[/水星[^。；]{0,16}(最熱|比金星[^。；]{0,8}熱)|木星[^。；]{0,12}最小/,'金星最熱、木星最大，主體或比較方向錯誤'],[/火星[^。；]{0,8}(三顆|3顆|三個)衛星/,'火星有兩顆衛星'],[/九大行星|太陽系有九顆行星/,'太陽系有八顆行星，冥王星為矮行星'],[/凝結[^。；]{0,16}蒸發|蒸發[^。；]{0,16}變成液態/,'蒸發與凝結方向相反'],
     [/演化[^。；]{0,12}人類[^。；]{0,8}由(現代)?猴子變/,'人類與現代猴子有共同祖先，不是直接由現代猴子變成']
   ];
   for(const [re,msg] of sci){const m=content.match(re); if(m&&!/(不是|並非|非由|不會|不能)/.test(m[0]))add('must-fix','科普事實錯誤：'+msg,m[0],'依教材或官方科學來源修正');}
@@ -281,7 +281,7 @@ add('nice-to-have','高風險建議缺免責與確認提醒','','加註僅供參
 
 const urls=[...content.matchAll(/https?:\/\/[^\s，。；]+/g)].map(m=>m[0]); const claims=extractClaims(content.replace(/來源[:：]?\s*https?:\/\/[^\s，。；]+/g,'').replace(/https?:\/\/[^\s，。；]+/g,''));
 let verification=[];
-if(factCheck) verification=await verifyClaims(claims,preset,citations); for(const u of urls.filter(u=>!/creativecommons|license|授權/i.test(u)).slice(0,3)){const page=await fetchText(u,5000); const txt=stripHtml(page.text); const MAP={'行星':'planet','冥王星':'pluto','矮行星':'dwarf','太陽系':'solar','月相':'moon','月食':'lunar eclipse','蒸發':'evaporation','水循環':'water cycle','地球':'earth','火星':'mars','衛星':'moon','金星':'venus','水星':'mercury','最熱':'hottest','月球':'moon'}; for(const v of verification){const toks=(v.claim.match(/[\u4e00-\u9fff]{2,4}|[A-Za-z]{4,}/g)||[]); const mapped=Object.keys(MAP).filter(k=>v.claim.includes(k)).map(k=>MAP[k]); const hit=toks.filter(t=>txt.toLowerCase().includes(t.toLowerCase())).length+mapped.filter(t=>txt.toLowerCase().includes(t)).length; if(page.ok){v.verdict='official_candidate_found'; v.sources=[{title:u,url:u,host:new URL(u).hostname,official:OFFICIAL_RE.test(new URL(u).hostname)}]; if(/水星[^。；]{0,12}最熱|火星[^。；]{0,8}(三顆|3顆)衛星|九大行星/.test(v.claim)){v.verdict='contradicted';v.support='contradicted';v.note='附上來源與主張矛盾';}else if(/月相[^。；]{0,24}地球的?影子[^。；]{0,16}造成/.test(v.claim)&&!/不是|並非/.test(v.claim)){v.verdict='contradicted';v.support='contradicted';v.note='附上來源否定此主張：月相不是地球影子造成';}else if(hit>=2){v.support='supported'; v.note='附上來源已讀取，關鍵詞對應支持主張（段落比對）';}else v.note='附上來源已讀取，但尚未確認段落支持主張';}}}
+if(factCheck) verification=await verifyClaims(claims,preset,citations); for(const u of urls.filter(u=>!/creativecommons|license|授權/i.test(u)).slice(0,3)){const page=await fetchText(u,5000); const txt=stripHtml(page.text); const MAP={'行星':'planet','冥王星':'pluto','矮行星':'dwarf','太陽系':'solar','月相':'moon','月食':'lunar eclipse','蒸發':'evaporation','水循環':'water cycle','地球':'earth','火星':'mars','衛星':'moon','金星':'venus','水星':'mercury','最熱':'hottest','月球':'moon','木星':'jupiter','最小':'smallest','最大':'largest'}; const NUM={'一':['one','1'],'二':['two','2'],'兩':['two','2'],'三':['three','3'],'四':['four','4'],'五':['five','5'],'六':['six','6'],'七':['seven','7'],'八':['eight','8'],'九':['nine','9'],'十':['ten','10']}; const sents=txt.split(/(?<=[.!?])\s+/); for(const v of verification){if(v.support==='supported')continue; const mapped=[...new Set(Object.keys(MAP).filter(k=>v.claim.includes(k)).map(k=>MAP[k]))]; const nums=[...new Set([...v.claim].filter(ch=>NUM[ch]).flatMap(ch=>NUM[ch]))]; const digitNums=(v.claim.match(/\d+/g)||[]); const evidence=sents.find(sent=>{const low=sent.toLowerCase(); const hits=mapped.filter(t=>low.includes(t)).length; const numOk=(!nums.length&&!digitNums.length)||nums.some(n=>new RegExp('\\b'+n+'\\b').test(low))||digitNums.some(n=>low.includes(n)); return sent.length<=400&&hits>=2&&numOk;}); if(page.ok){const contra=/水星[^。；]{0,16}(最熱|比金星[^。；]{0,8}熱)|木星[^。；]{0,12}最小|火星[^。；]{0,8}(三顆|3顆)衛星|九大行星|太陽系有九顆/.test(v.claim)||(/月相[^。；]{0,24}地球的?影子[^。；]{0,16}造成/.test(v.claim)&&!/不是|並非/.test(v.claim)); if(v.support==='contradicted'||contra){v.verdict='contradicted';v.support='contradicted';v.sources=[{title:u,url:u,host:new URL(u).hostname,official:OFFICIAL_RE.test(new URL(u).hostname)}];v.note='附上來源與主張矛盾';if(evidence)v.evidenceQuote=evidence.trim().slice(0,300);}else if(evidence){v.verdict='official_candidate_found';v.support='supported';v.sources=[{title:u,url:u,host:new URL(u).hostname,official:OFFICIAL_RE.test(new URL(u).hostname)}];v.evidenceQuote=evidence.trim().slice(0,300);v.note='附上來源同句證據支持主張';}else if(!v.sources||!v.sources.length){v.note='附上來源已讀取，但無同句證據支持主張，不列為支持';}}}}
 const checkable=claims.filter(c=>c.checkable).length;
 const completed=verification.filter(v=>v.verdict!=='not_processed').length; const coverage=checkable?Math.min(100,Math.round(completed/checkable*100)):0;
 const must=findings.filter(f=>f.level==='must-fix');
