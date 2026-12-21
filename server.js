@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.13';
+const VERSION='2026-12-21.14';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -103,7 +103,7 @@ if(known){checked.push({claimId:c.id,claim:c.claim,query:'法條庫比對',searc
 const q=c.claim.replace(/[。！？!?；;]/g,' ').slice(0,80)+(preset==='legal'?' site:law.moj.gov.tw':' 官方');
 const s=await publicSearch(q);
 const tokens=[...new Set((c.claim.match(/[\u4e00-\u9fff]{2,4}/g)||[]).filter(t=>!/(官方|網站|內容|主張|可以|應該|需要|目前|已經)/.test(t)))];
-const relevant=s.results.filter(r=>tokens.filter(t=>r.title.includes(t)).length>=2);
+const relevant=s.results.filter(r=>tokens.filter(t=>r.title.includes(t)).length>=1);
 const official=relevant.filter(r=>r.official);
 checked.push({claimId:c.id,claim:c.claim,query:q,searchOk:s.ok,
 verdict: official.length?'official_candidate_found':'unverified',support:'not_verified',
@@ -255,7 +255,7 @@ const add=(level,issue,quote,fix)=>findings.push({id:'F-'+String(++n).padStart(3
 for(const s of sentences(content)){
 const hits=ABSOLUTE.filter(w=>s.includes(w));
 if(hits.length) add('nice-to-have','絕對詞提示：'+hits.join('、')+'（本身不代表錯誤，須核對適用範圍）',s,'若有例外，改為有條件敘述並列適用範圍；若敘述正確可保留');
-if(/免費/.test(s)&&/(收費|門票|票價|\d+\s*元)/.test(content)) add('must-fix','免費與收費敘述可能矛盾',s,'核對官方票價，區分免費時段與一般票價');
+if(/免費/.test(s)&&/(收費|門票|票價|\d+\s*元)/.test(content)&&!/(試辦|員工|例外|一般申請|特定|優惠|免收費)/.test(content)) add('must-fix','免費與收費敘述可能矛盾',s,'核對官方票價，區分免費時段與一般票價');
 if(/(無休|每天開放)/.test(s)&&/(公休|休館|休息日)/.test(content)) add('must-fix','無休與公休敘述矛盾',s,'核對官方營業時間與公休日');
 const walk=s.match(/走路\s*(\d+)\s*分鐘/);
 if(walk && Number(walk[1])<=5 && /(夜市|車站|機場|捷運)/.test(s)) add('must-fix','步行時間疑似過短，須查距離與路線',s,'查地圖距離與步行路線，改搭車或修正時間');
@@ -279,7 +279,7 @@ const claims=extractClaims(content);
 let verification=[];
 if(factCheck) verification=await verifyClaims(claims,preset,citations);
 const checkable=claims.filter(c=>c.checkable).length;
-const coverage=checkable?Math.round(verification.length/checkable*100):0;
+const completed=verification.filter(v=>v.verdict!=='not_processed').length; const coverage=checkable?Math.round(completed/checkable*100):0;
 const must=findings.filter(f=>f.level==='must-fix');
 const nice=findings.filter(f=>f.level==='nice-to-have');
 let score=Math.max(0,100-must.length*18-nice.length*3);
@@ -295,7 +295,7 @@ const revision=[
 ...nice.map(f=>`${f.issue}｜修正：${f.fix}`),
 '未查證主張改弱確定性措辭並標待確認；法條附 law.moj.gov.tw 官方連結。'
 ].join('\n');
-return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.verdict==='unverified').length,candidateClaims:verification.filter(v=>v.verdict==='official_candidate_found').length,notProcessedClaims:verification.filter(v=>v.verdict==='not_processed').length,coverageNote:'覆蓋率=送查主張/可查證主張，不是正確率',confidence,preset,
+return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.verdict==='unverified').length,candidateClaims:verification.filter(v=>v.verdict==='official_candidate_found').length,notProcessedClaims:verification.filter(v=>v.verdict==='not_processed').length,coverageNote:'覆蓋率=實際完成查證/可查證主張，未處理不計入，不是正確率',completedVerification:verification.filter(v=>v.verdict!=='not_processed').length,confidence,preset,
 checkedAt:new Date().toISOString(),elapsedMs:Date.now()-started,
 mustFix:must,niceToHave:nice,citations,claims,verification,revisionInstruction:revision,
 disclaimer:'規則審查與公開搜尋查證，不用 AI 金鑰；官方來源仍須人工核對原文，法律醫療財務個案請諮詢專業人士。'};
