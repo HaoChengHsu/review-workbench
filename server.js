@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.11';
+const VERSION='2026-12-21.12';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -76,7 +76,7 @@ return {ok:false,results:[],error:(bing.error||ddg.error||'search unavailable')}
 }
 function sentences(text){return text.split(/(?<=[。！？!?；;\n])|(?<=\.)\s+(?=[A-Z])/).map(s=>s.trim()).filter(Boolean);}
 function extractClaims(text){
-return sentences(text).filter(s=>s.length>=6).slice(0,500).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%|\b(is|are|was|were|has|have|can|cannot|will|increased|decreased|found|shows|causes|contains|located|opened|closed|announced|reported|launched|discovered|published|released)\b|[A-Z]{2,}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)||(s.length>=12&&!/[？?]$|我覺得|我認為|建議|請|謝謝|哈哈/.test(s))}));
+return sentences(text).filter(s=>s.length>=6).slice(0,500).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%|\b(is|are|was|were|has|have|can|cannot|will|increased|decreased|found|shows|causes|contains|located|opened|closed|announced|reported|launched|discovered|published|released)\b|[A-Z]{2,}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)||(s.length>=12&&!/[？?]$|我覺得|我認為|建議|請|謝謝|哈哈|虛構|希望|待確認|先確認|前提|設定為/.test(s))}));
 }
 function findLawCitations(text){
 const out=[]; const seen=new Set();
@@ -165,7 +165,7 @@ function detectContradictions(content,add){
     {ban:/吃素|素食者|全素|蛋奶素/,food:/(蝦|蟹|魚|豬|牛|羊|雞|肉包|香腸|海鮮)/,label:'葷食'},
     {ban:/(不吃|忌口|過敏)[^。；]{0,8}(花生|堅果|牛奶|蛋)/,food:/(花生|堅果|牛奶|起司|蛋糕|蛋)/,label:'過敏原'}
   ];
-  for(const d of diet){const b=ss.find(s=>d.ban.test(s)); const f=ss.find(s=>s!==b&&d.food.test(s)&&/(吃|餐|飯|麵|安排|點|買)/.test(s)&&!/(不含|沒有|無海鮮|避開|取消|改為|改吃|提到|原本|曾考慮|不安排)/.test(s)); if(b&&f)add('must-fix',`內文矛盾：飲食限制為避開${d.label}，卻安排相關食物`,b+'／'+f,'更換餐點並再次核對旅客飲食限制');}
+  for(const d of diet){const b=ss.find(s=>d.ban.test(s)); const f=ss.find(s=>s!==b&&d.food.test(s)&&/(點了|點餐|安排[^。；]{0,12}吃|買給|選了|吃了|替[^。；]{0,8}點)/.test(s)&&!/(不含|沒有|無海鮮|避開|取消|改為|改吃|提到|原本|曾考慮|不安排|菜單|餐廳有|提供)/.test(s)); if(b&&f)add('must-fix',`內文矛盾：飲食限制為避開${d.label}，卻安排相關食物`,b+'／'+f,'更換餐點並再次核對旅客飲食限制');}
   // Transfer feasibility: start time + travel duration > transport time
   let start=null,startS='',dur=null,durS='';
   for(const s of ss){
@@ -176,12 +176,12 @@ function detectContradictions(content,add){
   // Partial refund vs all refunded
   const totalM=content.match(/(?:押金|總額|總價|金額)[^。；]{0,12}?([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九十百千萬兩]+)\s*(萬|千)?\s*元?/);
   const partM=content.match(/(?:已退|退還|退回|返還)[^。；]{0,8}?([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九十百千萬兩]+)\s*(萬|千)?\s*元?/);
-  if(totalM&&partM&&/(全部退還|全數退還|全額退還|全部返還)/.test(content)){
+  if(totalM&&partM&&/(全部退還|全數退還|全額退還|全部返還|全額返還|已全額|完整退還|完整返還)/.test(content)){
     const total=parseAmount(totalM[0].replace(/押金|總額|總價|金額/g,'')); const part=parseAmount(partM[0].replace(/已退|退還|退回|返還/g,''));
     if(total&&part&&part<total)add('must-fix',`內文矛盾：總額${total}元僅退${part}元，卻稱全部退還`,totalM[0]+'／'+partM[0],'修正退款金額或刪除全部退還敘述，列明差額與理由');
   }
   const refunds=[];
-  for(const s of ss){ if(/(退回|退還|返還|退款)/.test(s)){const a=parseAmount(s.replace(/.*?(退回|退還|返還|退款)/,'')); if(a)refunds.push({a,s});} }
+  for(const s of ss){ if(/(退回|退還|返還|退款)/.test(s)&&!/(相差|差額|尚差|還差)/.test(s)){const a=parseAmount(s.replace(/.*?(退回|退還|返還|退款)/,'')); if(a)refunds.push({a,s});} }
   const uniq=[...new Set(refunds.map(x=>x.a))];
   if(uniq.length>1) add('must-fix',`內文矛盾：退款金額前後不一致（${uniq.join('元／')}元）`,refunds.map(x=>x.s).join('／'),'核對實際退款金額，統一敘述並列明差額');
   const events={};
@@ -201,6 +201,8 @@ function detectContradictions(content,add){
     [/人[^。；]{0,8}只使用[^。；]{0,6}10%[^。；]{0,6}大腦|大腦[^。；]{0,8}只使用10%/,'人只使用10%大腦是迷思'],
     [/月亮[^。；]{0,10}(自己|本身)發光/,'月亮主要反射太陽光，不是自己發光'],
     [/四季[^。；]{0,16}地球[^。；]{0,8}距離太陽[^。；]{0,8}(遠近|變化)造成/,'四季主要由地軸傾斜造成，不是日地距離遠近'],
+    [/彎月[^。；]{0,16}(月食|地球影子)|月相[^。；]{0,16}地球影子造成/,'月相由日地月相對位置造成，彎月不表示正在月食'],
+    [/蒸發[^。；]{0,20}(分解|拆解)[^。；]{0,12}(氧原子|氫原子)|水分子[^。；]{0,12}永久分解/,'蒸發是液態水轉為水蒸氣，水分子不分解成原子'],
     [/演化[^。；]{0,12}人類[^。；]{0,8}由(現代)?猴子變/,'人類與現代猴子有共同祖先，不是直接由現代猴子變成']
   ];
   for(const [re,msg] of sci){const m=content.match(re); if(m)add('must-fix','科普事實錯誤：'+msg,m[0],'依教材或官方科學來源修正');}
