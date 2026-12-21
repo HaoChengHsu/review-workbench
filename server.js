@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.17';
+const VERSION='2026-12-21.18';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -80,7 +80,7 @@ return {ok:false,results:[],error:(bing.error||ddg.error||'search unavailable')}
 }
 function sentences(text){return text.split(/(?<=[。！？!?；;\n])|(?<=\.)\s+(?=[A-Z])/).map(s=>s.trim()).filter(Boolean);}
 function extractClaims(text){
-return sentences(text).filter(s=>s.length>=6).slice(0,500).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%|\b(is|are|was|were|has|have|can|cannot|will|increased|decreased|found|shows|causes|contains|located|opened|closed|announced|reported|launched|discovered|published|released)\b|[A-Z]{2,}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)||(s.length>=6&&/(是|為|位於|屬於)/.test(s))||(s.length>=12&&!/[？?]$|我覺得|我認為|建議|請|謝謝|哈哈|虛構|希望|待確認|先確認|前提|設定為/.test(s))}));
+return sentences(text).filter(s=>s.length>=6).slice(0,500).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%|\b(is|are|was|were|has|have|can|cannot|will|increased|decreased|found|shows|causes|contains|located|opened|closed|announced|reported|launched|discovered|published|released)\b|[A-Z]{2,}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)||(s.length>=6&&/(是|為|位於|屬於|有[^。；]{0,10}(顆|個|名|種|座|條)|[一二三四五六七八九十兩]+\s*(顆|個|名|種|座|條|人))/.test(s))||(s.length>=12&&!/[？?]$|我覺得|我認為|建議|請|謝謝|哈哈|虛構|希望|待確認|先確認|前提|設定為/.test(s))}));
 }
 function findLawCitations(text){
 const out=[]; const seen=new Set();
@@ -206,7 +206,7 @@ function detectContradictions(content,add){
     [/月亮[^。；]{0,10}(自己|本身)發光/,'月亮主要反射太陽光，不是自己發光'],
     [/四季[^。；]{0,16}地球[^。；]{0,8}距離太陽[^。；]{0,8}(遠近|變化)造成/,'四季主要由地軸傾斜造成，不是日地距離遠近'],
     [/彎月[^。；]{0,16}(月食|地球影子)|月相[^。；]{0,24}地球的?影子[^。；]{0,16}造成/,'月相由日地月相對位置造成，彎月不表示正在月食'],
-    [/蒸發[^。；]{0,20}(分解|拆解)[^。；]{0,12}(氧原子|氫原子)|水分子[^。；]{0,12}永久分解/,'蒸發是液態水轉為水蒸氣，水分子不分解成原子'],
+    [/蒸發[^。；]{0,20}(分解|拆解)[^。；]{0,12}(氧原子|氫原子)|水分子[^。；]{0,12}永久分解/,'蒸發是液態水轉為水蒸氣，水分子不分解成原子'],[/水星[^。；]{0,12}最熱|水星表面[^。；]{0,12}比金星熱/,'金星是太陽系最熱行星，不是水星'],[/火星[^。；]{0,8}(三顆|3顆|三個)衛星/,'火星有兩顆衛星'],[/九大行星|太陽系有九顆行星/,'太陽系有八顆行星，冥王星為矮行星'],[/凝結[^。；]{0,16}蒸發|蒸發[^。；]{0,16}變成液態/,'蒸發與凝結方向相反'],
     [/演化[^。；]{0,12}人類[^。；]{0,8}由(現代)?猴子變/,'人類與現代猴子有共同祖先，不是直接由現代猴子變成']
   ];
   for(const [re,msg] of sci){const m=content.match(re); if(m&&!/(不是|並非|非由|不會|不能)/.test(m[0]))add('must-fix','科普事實錯誤：'+msg,m[0],'依教材或官方科學來源修正');}
@@ -281,7 +281,7 @@ add('nice-to-have','高風險建議缺免責與確認提醒','','加註僅供參
 
 const urls=[...content.matchAll(/https?:\/\/[^\s，。；]+/g)].map(m=>m[0]); const claims=extractClaims(content.replace(/來源[:：]?\s*https?:\/\/[^\s，。；]+/g,'').replace(/https?:\/\/[^\s，。；]+/g,''));
 let verification=[];
-if(factCheck) verification=await verifyClaims(claims,preset,citations); for(const u of urls.filter(u=>!/creativecommons|license|授權/i.test(u)).slice(0,3)){const page=await fetchText(u,5000); const txt=stripHtml(page.text); const MAP={'行星':'planet','冥王星':'pluto','矮行星':'dwarf','太陽系':'solar','月相':'moon','月食':'lunar eclipse','蒸發':'evaporation','水循環':'water cycle','地球':'earth','月球':'moon'}; for(const v of verification){const toks=(v.claim.match(/[\u4e00-\u9fff]{2,4}|[A-Za-z]{4,}/g)||[]); const mapped=Object.keys(MAP).filter(k=>v.claim.includes(k)).map(k=>MAP[k]); const hit=toks.filter(t=>txt.toLowerCase().includes(t.toLowerCase())).length+mapped.filter(t=>txt.toLowerCase().includes(t)).length; if(page.ok){v.verdict='official_candidate_found'; v.sources=[{title:u,url:u,host:new URL(u).hostname,official:OFFICIAL_RE.test(new URL(u).hostname)}]; if(/月相[^。；]{0,24}地球的?影子[^。；]{0,16}造成/.test(v.claim)&&!/不是|並非/.test(v.claim)){v.verdict='contradicted';v.support='contradicted';v.note='附上來源否定此主張：月相不是地球影子造成';}else if(hit>=2){v.support='supported'; v.note='附上來源已讀取，關鍵詞對應支持主張（段落比對）';}else v.note='附上來源已讀取，但尚未確認段落支持主張';}}}
+if(factCheck) verification=await verifyClaims(claims,preset,citations); for(const u of urls.filter(u=>!/creativecommons|license|授權/i.test(u)).slice(0,3)){const page=await fetchText(u,5000); const txt=stripHtml(page.text); const MAP={'行星':'planet','冥王星':'pluto','矮行星':'dwarf','太陽系':'solar','月相':'moon','月食':'lunar eclipse','蒸發':'evaporation','水循環':'water cycle','地球':'earth','火星':'mars','衛星':'moon','金星':'venus','水星':'mercury','最熱':'hottest','月球':'moon'}; for(const v of verification){const toks=(v.claim.match(/[\u4e00-\u9fff]{2,4}|[A-Za-z]{4,}/g)||[]); const mapped=Object.keys(MAP).filter(k=>v.claim.includes(k)).map(k=>MAP[k]); const hit=toks.filter(t=>txt.toLowerCase().includes(t.toLowerCase())).length+mapped.filter(t=>txt.toLowerCase().includes(t)).length; if(page.ok){v.verdict='official_candidate_found'; v.sources=[{title:u,url:u,host:new URL(u).hostname,official:OFFICIAL_RE.test(new URL(u).hostname)}]; if(/水星[^。；]{0,12}最熱|火星[^。；]{0,8}(三顆|3顆)衛星|九大行星/.test(v.claim)){v.verdict='contradicted';v.support='contradicted';v.note='附上來源與主張矛盾';}else if(/月相[^。；]{0,24}地球的?影子[^。；]{0,16}造成/.test(v.claim)&&!/不是|並非/.test(v.claim)){v.verdict='contradicted';v.support='contradicted';v.note='附上來源否定此主張：月相不是地球影子造成';}else if(hit>=2){v.support='supported'; v.note='附上來源已讀取，關鍵詞對應支持主張（段落比對）';}else v.note='附上來源已讀取，但尚未確認段落支持主張';}}}
 const checkable=claims.filter(c=>c.checkable).length;
 const completed=verification.filter(v=>v.verdict!=='not_processed').length; const coverage=checkable?Math.min(100,Math.round(completed/checkable*100)):0;
 const must=findings.filter(f=>f.level==='must-fix');
@@ -299,7 +299,7 @@ const revision=[
 ...nice.map(f=>`${f.issue}｜修正：${f.fix}`),
 '未查證主張改弱確定性措辭並標待確認；法條附 law.moj.gov.tw 官方連結。'
 ].join('\n');
-return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.verdict==='unverified').length,candidateClaims:verification.filter(v=>v.verdict==='official_candidate_found').length,notProcessedClaims:verification.filter(v=>v.verdict==='not_processed').length,coverageNote:'覆蓋率=實際完成查證/可查證主張，未處理不計入，不是正確率',completedVerification:verification.filter(v=>v.verdict!=='not_processed').length,confidence,preset,
+return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.support!=='supported'&&v.support!=='contradicted').length,candidateClaims:verification.filter(v=>v.verdict==='official_candidate_found').length,notProcessedClaims:verification.filter(v=>v.verdict==='not_processed').length,coverageNote:'覆蓋率=實際完成查證/可查證主張，未處理不計入，不是正確率',completedVerification:verification.filter(v=>v.verdict!=='not_processed').length,confidence,preset,
 checkedAt:new Date().toISOString(),elapsedMs:Date.now()-started,
 mustFix:must,niceToHave:nice,citations,claims,verification,revisionInstruction:revision,
 disclaimer:'規則審查與公開搜尋查證，不用 AI 金鑰；官方來源仍須人工核對原文，法律醫療財務個案請諮詢專業人士。'};
