@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.12';
+const VERSION='2026-12-21.13';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -68,9 +68,9 @@ results.push({title,url:href,host,official:OFFICIAL_RE.test(host)});
 return results;
 }
 async function publicSearch(query){
-const bing=await fetchText('https://www.bing.com/search?cc=TW&setlang=zh-Hant&q='+encodeURIComponent(query),7000);
+const bing=await fetchText('https://www.bing.com/search?cc=TW&setlang=zh-Hant&q='+encodeURIComponent(query),3500);
 if(bing.ok){const results=parseSearchLinks(bing.text,'bing.com'); if(results.length) return {ok:true,engine:'bing',results};}
-const ddg=await fetchText('https://lite.duckduckgo.com/lite/?q='+encodeURIComponent(query),7000);
+const ddg=await fetchText('https://lite.duckduckgo.com/lite/?q='+encodeURIComponent(query),3500);
 if(ddg.ok){const results=parseSearchLinks(ddg.text,'duckduckgo.com'); if(results.length) return {ok:true,engine:'duckduckgo',results};}
 return {ok:false,results:[],error:(bing.error||ddg.error||'search unavailable')};
 }
@@ -97,7 +97,7 @@ return out;
 }
 async function verifyClaims(claims, preset, citations=[]){
 const checked=[];
-const queue=claims.filter(x=>x.checkable); for(let bi=0;bi<queue.length;bi+=10){ await Promise.all(queue.slice(bi,bi+10).map(async c=>{
+const queue=claims.filter(x=>x.checkable); const deadline=Date.now()+45000; for(let bi=0;bi<queue.length;bi+=20){ if(Date.now()>deadline){for(const c of queue.slice(bi))checked.push({claimId:c.id,claim:c.claim,query:'',searchOk:false,verdict:'not_processed',support:'not_verified',note:'查證逾時，尚未處理；保留已完成結果',sources:[],candidateSources:[]}); break;} await Promise.all(queue.slice(bi,bi+10).map(async c=>{
 const known=citations.find(x=>x.known && c.claim.includes(x.law) && c.claim.includes(String(x.article)));
 if(known){checked.push({claimId:c.id,claim:c.claim,query:'法條庫比對',searchOk:true,verdict:'official_candidate_found',support:'not_verified',note:'法條庫已收錄並附官方條文連結；找到來源不等於內容已支持主張，仍須核對原文',sources:[{title:known.law+'第'+known.article+'條 '+known.title,url:known.officialUrl,host:'law.moj.gov.tw',official:true}]});return;}
 const q=c.claim.replace(/[。！？!?；;]/g,' ').slice(0,80)+(preset==='legal'?' site:law.moj.gov.tw':' 官方');
@@ -295,7 +295,7 @@ const revision=[
 ...nice.map(f=>`${f.issue}｜修正：${f.fix}`),
 '未查證主張改弱確定性措辭並標待確認；法條附 law.moj.gov.tw 官方連結。'
 ].join('\n');
-return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.verdict==='unverified').length,coverageNote:'覆蓋率=送查主張/可查證主張，不是正確率',confidence,preset,
+return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.verdict==='unverified').length,candidateClaims:verification.filter(v=>v.verdict==='official_candidate_found').length,notProcessedClaims:verification.filter(v=>v.verdict==='not_processed').length,coverageNote:'覆蓋率=送查主張/可查證主張，不是正確率',confidence,preset,
 checkedAt:new Date().toISOString(),elapsedMs:Date.now()-started,
 mustFix:must,niceToHave:nice,citations,claims,verification,revisionInstruction:revision,
 disclaimer:'規則審查與公開搜尋查證，不用 AI 金鑰；官方來源仍須人工核對原文，法律醫療財務個案請諮詢專業人士。'};
