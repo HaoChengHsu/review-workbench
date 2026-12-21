@@ -165,7 +165,7 @@ function detectContradictions(content,add){
     {ban:/吃素|素食者|全素|蛋奶素/,food:/(蝦|蟹|魚|豬|牛|羊|雞|肉包|香腸|海鮮)/,label:'葷食'},
     {ban:/(不吃|忌口|過敏)[^。；]{0,8}(花生|堅果|牛奶|蛋)/,food:/(花生|堅果|牛奶|起司|蛋糕|蛋)/,label:'過敏原'}
   ];
-  for(const d of diet){const b=ss.find(s=>d.ban.test(s)); const f=ss.find(s=>s!==b&&d.food.test(s)&&/(點了|點餐|安排[^。；]{0,12}吃|買給|選了|吃了|替[^。；]{0,8}點)/.test(s)&&!/(不含|沒有|無海鮮|避開|取消|改為|改吃|提到|原本|曾考慮|不安排|菜單|餐廳有|提供)/.test(s)); if(b&&f)add('must-fix',`內文矛盾：飲食限制為避開${d.label}，卻安排相關食物`,b+'／'+f,'更換餐點並再次核對旅客飲食限制');}
+  for(const d of diet){const b=ss.find(s=>d.ban.test(s)); const f=ss.find(s=>s!==b&&d.food.test(s)&&/(點了|點餐|安排[^。；]{0,12}吃|買給|選了|吃了|替[^。；]{0,8}點)/.test(s)&&!/(不含|沒有|無海鮮|避開|取消|改為|改吃|提到|原本|曾考慮|不安排)/.test(s)); if(b&&f)add('must-fix',`內文矛盾：飲食限制為避開${d.label}，卻安排相關食物`,b+'／'+f,'更換餐點並再次核對旅客飲食限制');}
   // Transfer feasibility: start time + travel duration > transport time
   let start=null,startS='',dur=null,durS='';
   for(const s of ss){
