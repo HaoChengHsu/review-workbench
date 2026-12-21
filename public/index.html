@@ -9,14 +9,14 @@ select,button,input{font-size:16px;padding:10px;border-radius:9px;border:1px sol
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.score{font-size:42px;font-weight:800}.must{border-left:5px solid #d92d20;padding:8px 12px;background:#fff1f0;margin:8px 0}
 .nice{border-left:5px solid #f79009;padding:8px 12px;background:#fffaeb;margin:8px 0}pre{white-space:pre-wrap;background:#f8fafc;padding:12px;border-radius:10px}
 a{color:#175cd3}.muted{color:#667085;font-size:14px}
-</style></head><body><main>
+</style><script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script></head><body><main>
 <h1>AI 產出審查工作台</h1>
 <p class="muted">規則審查＋法條比對＋官方來源即時查證，不用 AI 金鑰。查證為公開搜尋最佳努力，未找到官方來源一律標未查證。</p>
 <section class="card">
 <div class="row"><label>類型 <select id="preset"><option value="general">一般</option><option value="teaching">科普教材</option><option value="legal">法律</option><option value="itinerary">旅遊</option><option value="medical">醫療</option><option value="finance">財務</option></select></label>
 <label><input type="checkbox" id="factCheck" checked> 即時查證官方來源</label>
 <button id="sample" type="button">載入錯誤範例</button></div>
-<p><textarea id="content" placeholder="貼上 Lily / GPT / Gemini / Claude 產出的內容"></textarea></p>
+<p><input type="file" id="pdf" accept="application/pdf"> 上傳 PDF 查證 <input type="file" id="img" accept="image/*"> 上傳圖片 OCR 查證</p><p><textarea id="content" placeholder="貼上 Lily / GPT / Gemini / Claude 產出的內容"></textarea></p>
 <button id="run" type="button">開始審查</button> <span id="msg" class="muted"></span>
 </section>
 <section class="card" id="result" hidden></section>
@@ -29,8 +29,10 @@ $('sample').onclick=()=>{$('preset').value='legal';$('content').value='在台灣
 $('run').onclick=async()=>{
   $('msg').textContent='審查與查證中…'; $('result').hidden=true;
   try{
+    const im=$('img').files[0]; if(im&&window.Tesseract){$('result').textContent='圖片文字辨識中…'; const ocr=await Tesseract.recognize(im,'chi_tra+eng'); $('content').value=($('content').value+'\n'+ocr.data.text).trim();}
+    let pdfBase64=''; const f=$('pdf').files[0]; if(f){pdfBase64=await new Promise(res=>{const rd=new FileReader();rd.onload=()=>res(String(rd.result).split(',')[1]||'');rd.readAsDataURL(f);});}
     const r=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({content:$('content').value,preset:$('preset').value,factCheck:$('factCheck').checked})});
+      body:JSON.stringify({content:$('content').value,preset:$('preset').value,factCheck:true,pdfBase64})});
     const d=await r.json(); if(!r.ok) throw new Error(d.error||r.status);
     $('result').innerHTML=`<div class="score">${esc(d.score)} 分・${esc(d.status)}</div>
     <p>版本 ${esc(d.version||'')}｜覆蓋率 ${esc(d.coverage)}%（送查/可查證，非正確率）｜擷取 ${esc(d.extractedClaims)}｜送查 ${esc(d.sentForVerification)}｜未查證 ${esc(d.unverifiedClaims)}｜信心 ${esc(d.confidence)}｜耗時 ${esc(d.elapsedMs)}ms</p>

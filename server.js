@@ -3,9 +3,10 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { URL} = require('url');
+const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.8';
+const VERSION='2026-12-21.10';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -17,7 +18,7 @@ const data = type.includes('json')? JSON.stringify(body): body;
 res.writeHead(code, {'Content-Type': type, 'Cache-Control':'no-store'});
 res.end(data);
 }
-function readBody(req){return new Promise((resolve,reject)=>{let s='';req.on('data',c=>{s+=c;if(s.length>200000)req.destroy();});req.on('end',()=>{try{resolve(s?JSON.parse(s):{})}catch(e){reject(e)}});req.on('error',reject);});}
+function readBody(req){return new Promise((resolve,reject)=>{let s='';req.on('data',c=>{s+=c;if(s.length>20000000)req.destroy();});req.on('end',()=>{try{resolve(s?JSON.parse(s):{})}catch(e){reject(e)}});req.on('error',reject);});}
 function cnToNum(s){
 if(/^\d+$/.test(s)) return parseInt(s,10);
 let total=0, section=0, num=0;
@@ -229,8 +230,20 @@ function detectContradictions(content,add){
   }
 }
 
+
+function extractPdfText(base64){
+  const buf=Buffer.from(base64,'base64'); const raw=buf.toString('latin1'); let out=[];
+  for(const m of raw.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)){
+    let data=Buffer.from(m[1],'latin1'); let text='';
+    try{text=zlib.inflateSync(data).toString('latin1');}catch(e){text=m[1];}
+    for(const t of text.matchAll(/\((?:\\.|[^\\)])*\)\s*Tj/g)) out.push(t[0].slice(1,t[0].lastIndexOf(')')).replace(/\\([()\\])/g,'$1'));
+    for(const t of text.matchAll(/\[([\s\S]*?)\]\s*TJ/g)){ for(const u of t[1].matchAll(/\((?:\\.|[^\\)])*\)/g)) out.push(u[0].slice(1,-1).replace(/\\([()\\])/g,'$1')); }
+  }
+  return out.join(' ').replace(/\s+/g,' ').trim();
+}
+
 async function review(input){
-const content=String(input.content||'').trim();
+let content=String(input.content||'').trim(); if(input.pdfBase64){const pdfText=extractPdfText(input.pdfBase64); if(pdfText)content=(content+' '+pdfText).trim();}
 const preset=input.preset||'general';
 const factCheck=true; // never release unverified, Chinese or English
 if(!content) throw new Error('content required');
