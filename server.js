@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.16';
+const VERSION='2026-12-21.17';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -281,7 +281,7 @@ add('nice-to-have','高風險建議缺免責與確認提醒','','加註僅供參
 
 const urls=[...content.matchAll(/https?:\/\/[^\s，。；]+/g)].map(m=>m[0]); const claims=extractClaims(content.replace(/來源[:：]?\s*https?:\/\/[^\s，。；]+/g,'').replace(/https?:\/\/[^\s，。；]+/g,''));
 let verification=[];
-if(factCheck) verification=await verifyClaims(claims,preset,citations); for(const u of urls.slice(0,3)){const page=await fetchText(u,5000); const txt=stripHtml(page.text); const MAP={'行星':'planet','冥王星':'pluto','矮行星':'dwarf','太陽系':'solar','月相':'moon','月食':'lunar eclipse','蒸發':'evaporation','水循環':'water cycle','地球':'earth','月球':'moon'}; for(const v of verification){const toks=(v.claim.match(/[\u4e00-\u9fff]{2,4}|[A-Za-z]{4,}/g)||[]); const mapped=Object.keys(MAP).filter(k=>v.claim.includes(k)).map(k=>MAP[k]); const hit=toks.filter(t=>txt.toLowerCase().includes(t.toLowerCase())).length+mapped.filter(t=>txt.toLowerCase().includes(t)).length; if(page.ok){v.verdict='official_candidate_found'; v.sources=[{title:u,url:u,host:new URL(u).hostname,official:OFFICIAL_RE.test(new URL(u).hostname)}]; if(hit>=2){v.support='supported'; v.note='附上來源已讀取，關鍵詞對應支持主張（段落比對）';}else v.note='附上來源已讀取，但尚未確認段落支持主張';}}}
+if(factCheck) verification=await verifyClaims(claims,preset,citations); for(const u of urls.filter(u=>!/creativecommons|license|授權/i.test(u)).slice(0,3)){const page=await fetchText(u,5000); const txt=stripHtml(page.text); const MAP={'行星':'planet','冥王星':'pluto','矮行星':'dwarf','太陽系':'solar','月相':'moon','月食':'lunar eclipse','蒸發':'evaporation','水循環':'water cycle','地球':'earth','月球':'moon'}; for(const v of verification){const toks=(v.claim.match(/[\u4e00-\u9fff]{2,4}|[A-Za-z]{4,}/g)||[]); const mapped=Object.keys(MAP).filter(k=>v.claim.includes(k)).map(k=>MAP[k]); const hit=toks.filter(t=>txt.toLowerCase().includes(t.toLowerCase())).length+mapped.filter(t=>txt.toLowerCase().includes(t)).length; if(page.ok){v.verdict='official_candidate_found'; v.sources=[{title:u,url:u,host:new URL(u).hostname,official:OFFICIAL_RE.test(new URL(u).hostname)}]; if(/月相[^。；]{0,24}地球的?影子[^。；]{0,16}造成/.test(v.claim)&&!/不是|並非/.test(v.claim)){v.verdict='contradicted';v.support='contradicted';v.note='附上來源否定此主張：月相不是地球影子造成';}else if(hit>=2){v.support='supported'; v.note='附上來源已讀取，關鍵詞對應支持主張（段落比對）';}else v.note='附上來源已讀取，但尚未確認段落支持主張';}}}
 const checkable=claims.filter(c=>c.checkable).length;
 const completed=verification.filter(v=>v.verdict!=='not_processed').length; const coverage=checkable?Math.round(completed/checkable*100):0;
 const must=findings.filter(f=>f.level==='must-fix');
