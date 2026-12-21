@@ -5,7 +5,7 @@ const path = require('path');
 const { URL} = require('url');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.3';
+const VERSION='2026-12-21.5';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -75,7 +75,7 @@ return {ok:false,results:[],error:(bing.error||ddg.error||'search unavailable')}
 }
 function sentences(text){return text.split(/(?<=[。！？!?；;\n])/).map(s=>s.trim()).filter(Boolean);}
 function extractClaims(text){
-return sentences(text).filter(s=>s.length>=6).slice(0,15).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%/.test(s)}));
+return sentences(text).filter(s=>s.length>=6).slice(0,15).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%|\b(is|are|was|were|has|have|can|cannot|will|increased|decreased|found|shows|causes|contains|located|opened|closed|announced|reported|launched|discovered|published|released)\b|[A-Z]{2,}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)}));
 }
 function findLawCitations(text){
 const out=[]; const seen=new Set();
@@ -232,7 +232,7 @@ function detectContradictions(content,add){
 async function review(input){
 const content=String(input.content||'').trim();
 const preset=input.preset||'general';
-const factCheck=input.factCheck!==false;
+const factCheck=true; // never release unverified, Chinese or English
 if(!content) throw new Error('content required');
 const started=Date.now();
 const findings=[]; let n=0;
@@ -264,14 +264,14 @@ const claims=extractClaims(content);
 let verification=[];
 if(factCheck) verification=await verifyClaims(claims,preset,citations);
 const checkable=claims.filter(c=>c.checkable).length;
-const coverage=checkable?Math.round(verification.length/checkable*100):100;
+const coverage=checkable?Math.round(verification.length/checkable*100):0;
 const must=findings.filter(f=>f.level==='must-fix');
 const nice=findings.filter(f=>f.level==='nice-to-have');
 let score=Math.max(0,100-must.length*18-nice.length*3);
 let status='ready';
 if(must.length){status='blocked'; score=Math.min(Math.max(score,40),49);} // anchor: core error but salvageable 40-49
 else if(factCheck&&coverage<60){status='insufficient_evidence'; score=Math.min(score,79);}
-else if(nice.length||coverage<90||verification.some(v=>v.verdict==='unverified')){status='pending'; score=Math.min(score,79);}
+else if(nice.length||coverage<90||verification.some(v=>v.verdict==='unverified')||checkable===0||verification.some(v=>v.support!=='supported')){status='pending'; score=Math.min(score,79);}
 const supportedRatio=verification.length?verification.filter(v=>v.support==='supported').length/verification.length:0;
 const confidence=verification.length?Math.min(59,Math.round(coverage*0.3+supportedRatio*70)):30;
 const revision=[
@@ -280,7 +280,7 @@ const revision=[
 ...nice.map(f=>`${f.issue}｜修正：${f.fix}`),
 '未查證主張改弱確定性措辭並標待確認；法條附 law.moj.gov.tw 官方連結。'
 ].join('\n');
-return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,confidence,preset,
+return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.verdict==='unverified').length,coverageNote:'覆蓋率=送查主張/可查證主張，不是正確率',confidence,preset,
 checkedAt:new Date().toISOString(),elapsedMs:Date.now()-started,
 mustFix:must,niceToHave:nice,citations,claims,verification,revisionInstruction:revision,
 disclaimer:'規則審查與公開搜尋查證，不用 AI 金鑰；官方來源仍須人工核對原文，法律醫療財務個案請諮詢專業人士。'};

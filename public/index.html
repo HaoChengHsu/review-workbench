@@ -33,7 +33,7 @@ $('run').onclick=async()=>{
       body:JSON.stringify({content:$('content').value,preset:$('preset').value,factCheck:$('factCheck').checked})});
     const d=await r.json(); if(!r.ok) throw new Error(d.error||r.status);
     $('result').innerHTML=`<div class="score">${esc(d.score)} 分・${esc(d.status)}</div>
-    <p>覆蓋率 ${esc(d.coverage)}%｜信心 ${esc(d.confidence)}｜查證 ${esc(d.checkedAt)}｜耗時 ${esc(d.elapsedMs)}ms</p>
+    <p>版本 ${esc(d.version||'')}｜覆蓋率 ${esc(d.coverage)}%（送查/可查證，非正確率）｜擷取 ${esc(d.extractedClaims)}｜送查 ${esc(d.sentForVerification)}｜未查證 ${esc(d.unverifiedClaims)}｜信心 ${esc(d.confidence)}｜耗時 ${esc(d.elapsedMs)}ms</p>
     <h3>Must-fix（${d.mustFix.length}）</h3>${d.mustFix.map(f=>`<div class="must"><b>${esc(f.id)}</b> ${esc(f.issue)}<br><span class="muted">${esc(f.quote)}</span><br>修正：${esc(f.fix)}</div>`).join('')||'<p>無</p>'}
     <h3>Nice-to-have（${d.niceToHave.length}）</h3>${d.niceToHave.map(f=>`<div class="nice"><b>${esc(f.id)}</b> ${esc(f.issue)}<br>修正：${esc(f.fix)}</div>`).join('')||'<p>無</p>'}
     <h3>法條引用比對</h3>${d.citations.map(c=>`<p>${esc(c.law)}第${esc(c.article)}條 ${c.known?'✅ '+esc(c.title):'⚠️ 未收錄'} <a target="_blank" rel="noopener" href="${esc(c.officialUrl)}">官方條文</a><br><span class="muted">${esc(c.summary||'')}</span></p>`).join('')||'<p>無</p>'}
