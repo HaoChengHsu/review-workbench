@@ -68,7 +68,7 @@ results.push({title,url:href,host,official:OFFICIAL_RE.test(host)});
 return results;
 }
 async function publicSearch(query){
-const bing=await fetchText('https://www.bing.com/search?cc=TW&setlang=zh-Hant&q='+encodeURIComponent(query),3500);
+const en=/^[A-Za-z0-9 ,.'-]+$/.test(query); const bing=await fetchText('https://www.bing.com/search?cc='+(en?'US':'TW')+'&setlang='+(en?'en':'zh-Hant')+'&q='+encodeURIComponent(query),3500);
 if(bing.ok){const results=parseSearchLinks(bing.text,'bing.com'); if(results.length) return {ok:true,engine:'bing',results};}
 const ddg=await fetchText('https://lite.duckduckgo.com/lite/?q='+encodeURIComponent(query),3500);
 if(ddg.ok){const results=parseSearchLinks(ddg.text,'duckduckgo.com'); if(results.length) return {ok:true,engine:'duckduckgo',results};}
@@ -112,7 +112,7 @@ const official=relevant.filter(r=>r.official);
 checked.push({claimId:c.id,claim:c.claim,query:q,searchOk:s.ok,
 verdict: official.length?'official_candidate_found':'unverified',support:'not_verified',
 note: official.length?'找到可能相關的官方來源，但尚未驗證原文是否支持主張':'未找到與主張明確相關的官方來源，標未查證，不得寫成確定',
-sources:official.slice(0,3),candidateSources:s.results.slice(0,3),diagnostics:{engine:s.engine||null,candidateCount:s.results.length,officialCount:s.results.filter(r=>r.official).length,relevantCount:relevant.length}});
+sources:official.slice(0,3),candidateSources:relevant.slice(0,3),diagnostics:{engine:s.engine||null,candidateCount:s.results.length,officialCount:s.results.filter(r=>r.official).length,relevantCount:relevant.length}});
 })); }
 return checked.sort((a,b)=>a.claimId.localeCompare(b.claimId));
 }
