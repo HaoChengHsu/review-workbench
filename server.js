@@ -97,7 +97,7 @@ return out;
 }
 async function verifyClaims(claims, preset, citations=[]){
 const checked=[];
-const queue=claims.filter(x=>x.checkable); const deadline=Date.now()+45000; for(let bi=0;bi<queue.length;bi+=20){ if(Date.now()>deadline){for(const c of queue.slice(bi))checked.push({claimId:c.id,claim:c.claim,query:'',searchOk:false,verdict:'not_processed',support:'not_verified',note:'查證逾時，尚未處理；保留已完成結果',sources:[],candidateSources:[]}); break;} await Promise.all(queue.slice(bi,bi+10).map(async c=>{
+const queue=claims.filter(x=>x.checkable); const deadline=Date.now()+45000; for(let bi=0;bi<queue.length;bi+=10){ if(Date.now()>deadline){for(const c of queue.slice(bi))checked.push({claimId:c.id,claim:c.claim,query:'',searchOk:false,verdict:'not_processed',support:'not_verified',note:'查證逾時，尚未處理；保留已完成結果',sources:[],candidateSources:[]}); break;} await Promise.all(queue.slice(bi,bi+10).map(async c=>{
 const known=citations.find(x=>x.known && c.claim.includes(x.law) && c.claim.includes(String(x.article)));
 if(known){checked.push({claimId:c.id,claim:c.claim,query:'法條庫比對',searchOk:true,verdict:'official_candidate_found',support:'not_verified',note:'法條庫已收錄並附官方條文連結；找到來源不等於內容已支持主張，仍須核對原文',sources:[{title:known.law+'第'+known.article+'條 '+known.title,url:known.officialUrl,host:'law.moj.gov.tw',official:true}]});return;}
 const q=c.claim.replace(/[。！？!?；;]/g,' ').slice(0,80)+(preset==='legal'?' site:law.moj.gov.tw':' 官方');
