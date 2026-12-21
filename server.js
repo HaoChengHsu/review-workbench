@@ -5,7 +5,7 @@ const path = require('path');
 const { URL} = require('url');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.2';
+const VERSION='2026-12-21.3';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -172,7 +172,6 @@ function detectContradictions(content,add){
     const dm=s.match(/(?:需|需要|約|花)\s*([0-9]+|[一二三四五六七八九十]+)\s*分鐘/);
     if(dm){dur=/^\d+$/.test(dm[1])?parseInt(dm[1],10):cnToNum(dm[1]); durS=s;}
   }
-  if(start!=null&&dur!=null) for(const s of ss){ if(/(搭車|搭乘|火車|高鐵|公車|捷運|班機|出發)/.test(s)){let t=parseClock(s); if(t!=null&&start>=720&&t<720)t+=720; if(t!=null&&start+dur>t)add('must-fix',`內文矛盾：${fmtClock(start)}出發／下班，移動需${dur}分鐘，最早${fmtClock(start+dur)}抵達，卻安排${fmtClock(t)}搭乘`,startS+'／'+durS+'／'+s,'改搭較晚班次或提早出發，並保留轉乘緩衝');}}
   // Partial refund vs all refunded
   const totalM=content.match(/(?:押金|總額|總價|金額)[^。；]{0,12}?([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九十百千萬兩]+)\s*(萬|千)?\s*元?/);
   const partM=content.match(/(?:已退|退還|退回|返還)[^。；]{0,8}?([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九十百千萬兩]+)\s*(萬|千)?\s*元?/);
@@ -191,6 +190,42 @@ function detectContradictions(content,add){
     const key=am[1]+am[2].replace(/(已|將|預計|約)/g,'').trim();
     if(events[key]&&events[key].t!==t)add('must-fix',`內文矛盾：${am[1]}時間前後不一致（${fmtClock(events[key].t)}／${fmtClock(t)}）`,events[key].s+'／'+s,'核對正確時間並統一前後敘述');
     else events[key]={t,s};
+  }
+  // Science misconceptions
+  const sci=[
+    [/(聲音|聲波)[^。；]{0,20}(真空)[^。；]{0,12}(傳播|傳遞)/,'聲音需要介質，不能在完全真空中傳播'],
+    [/病毒[^。；]{0,12}(是|屬於)細菌/,'病毒不是細菌'],
+    [/抗生素[^。；]{0,16}(殺死|治療|消滅)病毒/,'抗生素針對細菌，不能直接殺死病毒'],
+    [/地球[^。；]{0,12}是平的|地平說[^。；]{0,8}正確/,'地球不是平面'],
+    [/人[^。；]{0,8}只使用[^。；]{0,6}10%[^。；]{0,6}大腦|大腦[^。；]{0,8}只使用10%/,'人只使用10%大腦是迷思'],
+    [/月亮[^。；]{0,10}(自己|本身)發光/,'月亮主要反射太陽光，不是自己發光'],
+    [/四季[^。；]{0,16}地球[^。；]{0,8}距離太陽[^。；]{0,8}(遠近|變化)造成/,'四季主要由地軸傾斜造成，不是日地距離遠近'],
+    [/演化[^。；]{0,12}人類[^。；]{0,8}由(現代)?猴子變/,'人類與現代猴子有共同祖先，不是直接由現代猴子變成']
+  ];
+  for(const [re,msg] of sci){const m=content.match(re); if(m)add('must-fix','科普事實錯誤：'+msg,m[0],'依教材或官方科學來源修正');}
+  // Quantity conflicts: received/ordered counts same unit
+  const qty=[];
+  for(const sent of ss){
+    for(const m of sent.matchAll(/(訂購|訂單|實收|收到|交付|領取|共有|總共)\s*([0-9]+|[一二三四五六七八九十百千萬兩]+)\s*(張|件|個|台|本|箱|人|份)/g)){
+      const v=/^\d+$/.test(m[2])?parseInt(m[2],10):cnToNum(m[2]); if(v)qty.push({verb:m[1],v,unit:m[3],s:sent});
+    }
+  }
+  const recv=qty.filter(q=>/(實收|收到|交付|領取)/.test(q.verb));
+  for(let i=0;i<recv.length;i++)for(let j=i+1;j<recv.length;j++){
+    if(recv[i].unit===recv[j].unit&&recv[i].v!==recv[j].v)
+      add('must-fix',`內文矛盾：數量前後不一致（${recv[i].v}${recv[i].unit}／${recv[j].v}${recv[j].unit}）`,recv[i].s+'／'+recv[j].s,'核對實際數量並統一敘述');
+  }
+  // Transfer pairs within nearby sentences (avoid global overwrite in long text)
+  for(let i=0;i<ss.length;i++){
+    if(!/(搭車|搭乘|火車|高鐵|公車|捷運|班機)/.test(ss[i]))continue;
+    let t=parseClockNear(ss[i],/(搭車|搭乘|火車|高鐵|公車|捷運|班機)/); if(t==null)continue;
+    let st=null,d=null,stS='',dS='';
+    for(let k=Math.max(0,i-3);k<=i;k++){
+      if(/(下班|出發|離開|結束)/.test(ss[k])){let x=parseClockNear(ss[k],/(下班|出發|離開|結束)/); if(x!=null&&/下班/.test(ss[k])&&x>=300&&x<720)x+=720; if(x!=null){st=x;stS=ss[k];}}
+      const dm=ss[k].match(/(?:需|需要|約|花|移動|路程)\s*([0-9]+|[一二三四五六七八九十]+)\s*分鐘/);
+      if(dm){d=/^\d+$/.test(dm[1])?parseInt(dm[1],10):cnToNum(dm[1]); dS=ss[k];}
+    }
+    if(st!=null&&d!=null){ if(st>=720&&t<720)t+=720; if(st+d>t)add('must-fix',`內文矛盾：${fmtClock(st)}出發／下班，移動需${d}分鐘，最早${fmtClock(st+d)}抵達，卻安排${fmtClock(t)}搭乘`,stS+'／'+dS+'／'+ss[i],'改搭較晚班次或提早出發，並保留轉乘緩衝'); }
   }
 }
 
