@@ -5,7 +5,7 @@ const path = require('path');
 const { URL} = require('url');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.6';
+const VERSION='2026-12-21.8';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -73,9 +73,9 @@ const ddg=await fetchText('https://lite.duckduckgo.com/lite/?q='+encodeURICompon
 if(ddg.ok){const results=parseSearchLinks(ddg.text,'duckduckgo.com'); if(results.length) return {ok:true,engine:'duckduckgo',results};}
 return {ok:false,results:[],error:(bing.error||ddg.error||'search unavailable')};
 }
-function sentences(text){return text.split(/(?<=[。！？!?；;\n])/).map(s=>s.trim()).filter(Boolean);}
+function sentences(text){return text.split(/(?<=[。！？!?；;\n])|(?<=\.)\s+(?=[A-Z])/).map(s=>s.trim()).filter(Boolean);}
 function extractClaims(text){
-return sentences(text).filter(s=>s.length>=6).slice(0,30).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%|\b(is|are|was|were|has|have|can|cannot|will|increased|decreased|found|shows|causes|contains|located|opened|closed|announced|reported|launched|discovered|published|released)\b|[A-Z]{2,}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)||(s.length>=12&&!/[？?]$|我覺得|我認為|建議|請|謝謝|哈哈/.test(s))}));
+return sentences(text).filter(s=>s.length>=6).slice(0,500).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%|\b(is|are|was|were|has|have|can|cannot|will|increased|decreased|found|shows|causes|contains|located|opened|closed|announced|reported|launched|discovered|published|released)\b|[A-Z]{2,}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)||(s.length>=12&&!/[？?]$|我覺得|我認為|建議|請|謝謝|哈哈/.test(s))}));
 }
 function findLawCitations(text){
 const out=[]; const seen=new Set();
@@ -96,7 +96,7 @@ return out;
 }
 async function verifyClaims(claims, preset, citations=[]){
 const checked=[];
-await Promise.all(claims.filter(x=>x.checkable).map(async c=>{
+const queue=claims.filter(x=>x.checkable); for(let bi=0;bi<queue.length;bi+=10){ await Promise.all(queue.slice(bi,bi+10).map(async c=>{
 const known=citations.find(x=>x.known && c.claim.includes(x.law) && c.claim.includes(String(x.article)));
 if(known){checked.push({claimId:c.id,claim:c.claim,query:'法條庫比對',searchOk:true,verdict:'official_candidate_found',support:'not_verified',note:'法條庫已收錄並附官方條文連結；找到來源不等於內容已支持主張，仍須核對原文',sources:[{title:known.law+'第'+known.article+'條 '+known.title,url:known.officialUrl,host:'law.moj.gov.tw',official:true}]});return;}
 const q=c.claim.replace(/[。！？!?；;]/g,' ').slice(0,80)+(preset==='legal'?' site:law.moj.gov.tw':' 官方');
@@ -108,7 +108,7 @@ checked.push({claimId:c.id,claim:c.claim,query:q,searchOk:s.ok,
 verdict: official.length?'official_candidate_found':'unverified',support:'not_verified',
 note: official.length?'找到可能相關的官方來源，但尚未驗證原文是否支持主張':'未找到與主張明確相關的官方來源，標未查證，不得寫成確定',
 sources:official.slice(0,3),candidateSources:s.results.slice(0,3)});
-}));
+})); }
 return checked.sort((a,b)=>a.claimId.localeCompare(b.claimId));
 }
 
