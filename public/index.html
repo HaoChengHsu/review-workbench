@@ -29,7 +29,7 @@ $('sample').onclick=()=>{$('preset').value='legal';$('content').value='在台灣
 $('run').onclick=async()=>{
   $('msg').textContent='審查與查證中…'; $('result').hidden=true;
   try{
-    const im=$('img').files[0]; if(im&&window.Tesseract){$('result').textContent='圖片文字辨識中…'; const ocr=await Tesseract.recognize(im,'chi_tra+eng'); $('content').value=($('content').value+'\n'+ocr.data.text).trim();}
+    const im=$('img').files[0]; if(im&&window.Tesseract){$('result').textContent='圖片文字辨識中…'; const ocr=await Tesseract.recognize(im,'chi_tra+chi_sim+eng+jpn+kor+fra+deu+spa+por+ita+nld+rus+ara+hin+vie+tha'); $('content').value=($('content').value+'\n'+ocr.data.text).trim();}
     let pdfBase64=''; const f=$('pdf').files[0]; if(f){pdfBase64=await new Promise(res=>{const rd=new FileReader();rd.onload=()=>res(String(rd.result).split(',')[1]||'');rd.readAsDataURL(f);});}
     const r=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({content:$('content').value,preset:$('preset').value,factCheck:true,pdfBase64})});
