@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.22';
+const VERSION='2026-12-21.23';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
