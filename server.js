@@ -101,7 +101,7 @@ return out;
 }
 async function verifyClaims(claims, preset, citations=[]){
 const checked=[];
-const queue=claims.filter(x=>x.checkable); const deadline=Date.now()+45000; for(let bi=0;bi<queue.length;bi+=10){ if(Date.now()>deadline){for(const c of queue.slice(bi))checked.push({claimId:c.id,claim:c.claim,query:'',searchOk:false,verdict:'not_processed',support:'not_verified',note:'查證逾時，尚未處理；保留已完成結果',sources:[],candidateSources:[]}); break;} await Promise.all(queue.slice(bi,bi+30).map(async c=>{
+const queue=claims.filter(x=>x.checkable); const deadline=Date.now()+25000; for(let bi=0;bi<queue.length;bi+=30){ if(Date.now()>deadline){for(const c of queue.slice(bi))checked.push({claimId:c.id,claim:c.claim,query:'',searchOk:false,verdict:'not_processed',support:'not_verified',note:'查證逾時，尚未處理；保留已完成結果',sources:[],candidateSources:[]}); break;} await Promise.all(queue.slice(bi,bi+30).map(async c=>{
 const known=citations.find(x=>x.known && c.claim.includes(x.law) && c.claim.includes(String(x.article)));
 if(known){checked.push({claimId:c.id,claim:c.claim,query:'法條庫比對',searchOk:true,verdict:'official_candidate_found',support:'not_verified',note:'法條庫已收錄並附官方條文連結；找到來源不等於內容已支持主張，仍須核對原文',sources:[{title:known.law+'第'+known.article+'條 '+known.title,url:known.officialUrl,host:'law.moj.gov.tw',official:true}]});return;}
 const q=c.claim.replace(/[。！？!?；;]/g,' ').slice(0,80)+(preset==='legal'?' site:law.moj.gov.tw':'');
@@ -114,7 +114,7 @@ verdict: official.length?'official_candidate_found':'unverified',support:'not_ve
 note: official.length?'找到可能相關的官方來源，但尚未驗證原文是否支持主張':'未找到與主張明確相關的官方來源，標未查證，不得寫成確定',
 sources:official.slice(0,3),candidateSources:relevant.slice(0,3),diagnostics:{engine:s.engine||null,candidateCount:s.results.length,officialCount:s.results.filter(r=>r.official).length,relevantCount:relevant.length}});
 })); }
-return checked.sort((a,b)=>a.claimId.localeCompare(b.claimId));
+const uniq=[...new Map(checked.map(v=>[v.claimId,v])).values()]; return uniq.sort((a,b)=>a.claimId.localeCompare(b.claimId));
 }
 
 function parseClock(text){
@@ -283,7 +283,7 @@ const urls=[...content.matchAll(/https?:\/\/[^\s，。；]+/g)].map(m=>m[0]); co
 let verification=[];
 if(factCheck) verification=await verifyClaims(claims,preset,citations); for(const u of urls.filter(u=>!/creativecommons|license|授權/i.test(u)).slice(0,3)){const page=await fetchText(u,5000); const txt=stripHtml(page.text); const MAP={'行星':'planet','冥王星':'pluto','矮行星':'dwarf','太陽系':'solar','月相':'moon','月食':'lunar eclipse','蒸發':'evaporation','水循環':'water cycle','地球':'earth','月球':'moon'}; for(const v of verification){const toks=(v.claim.match(/[\u4e00-\u9fff]{2,4}|[A-Za-z]{4,}/g)||[]); const mapped=Object.keys(MAP).filter(k=>v.claim.includes(k)).map(k=>MAP[k]); const hit=toks.filter(t=>txt.toLowerCase().includes(t.toLowerCase())).length+mapped.filter(t=>txt.toLowerCase().includes(t)).length; if(page.ok){v.verdict='official_candidate_found'; v.sources=[{title:u,url:u,host:new URL(u).hostname,official:OFFICIAL_RE.test(new URL(u).hostname)}]; if(/月相[^。；]{0,24}地球的?影子[^。；]{0,16}造成/.test(v.claim)&&!/不是|並非/.test(v.claim)){v.verdict='contradicted';v.support='contradicted';v.note='附上來源否定此主張：月相不是地球影子造成';}else if(hit>=2){v.support='supported'; v.note='附上來源已讀取，關鍵詞對應支持主張（段落比對）';}else v.note='附上來源已讀取，但尚未確認段落支持主張';}}}
 const checkable=claims.filter(c=>c.checkable).length;
-const completed=verification.filter(v=>v.verdict!=='not_processed').length; const coverage=checkable?Math.round(completed/checkable*100):0;
+const completed=verification.filter(v=>v.verdict!=='not_processed').length; const coverage=checkable?Math.min(100,Math.round(completed/checkable*100)):0;
 const must=findings.filter(f=>f.level==='must-fix');
 const nice=findings.filter(f=>f.level==='nice-to-have');
 let score=Math.max(0,100-must.length*18-nice.length*3);
