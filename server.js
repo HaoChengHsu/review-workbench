@@ -148,7 +148,7 @@ function detectContradictions(content,add){
   // Closing time vs entry/visit time
   let close=null,closeS='';
   for(const s of ss){ if(/(關門|閉館|打烊|結束營業|停止入場)/.test(s)){const t=parseClock(s); if(t!=null){close=t;closeS=s;}} }
-  if(close!=null) for(const s of ss){ if(/(入場|進場|參觀|抵達|前往|安排)/.test(s)&&s!==closeS){const t=parseClock(s); if(t!=null&&t>=close) add('must-fix',`內文矛盾：${fmtClock(close)}關門，卻安排${fmtClock(t)}入場／參觀`,closeS+'／'+s,'改至關門前並預留參觀時間，或更換景點');}}
+  if(close!=null) for(const s of ss){ if(/(入場|進場|參觀|抵達|前往|安排)/.test(s)&&s!==closeS){let t=parseClock(s); if(t!=null&&close>=720&&t<720&&t+720>=close)t+=720; if(t!=null&&t>=close) add('must-fix',`內文矛盾：${fmtClock(close)}關門，卻安排${fmtClock(t)}入場／參觀`,closeS+'／'+s,'改至關門前並預留參觀時間，或更換景點');}}
   // Dietary restrictions vs menu
   const diet=[
     {ban:/(不吃|忌口|過敏|避免)[^。；]{0,8}海鮮|海鮮過敏/,food:/(蝦|蟹|魚|貝|蛤|蚵|章魚|魷魚|海鮮)/,label:'海鮮'},
