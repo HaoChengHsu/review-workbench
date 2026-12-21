@@ -1,0 +1,1 @@
+{"description":"AI 產出審查工作台公開部署版：規則審查、法條比對、官方來源即時查證，不用 AI 金鑰","engines":{"node":">=18"},"license":"MIT","main":"server.js","name":"ai-review-workbench","scripts":{"dev":"node --watch server.js","start":"node server.js"},"type":"commonjs","version":"1.0.0"}
