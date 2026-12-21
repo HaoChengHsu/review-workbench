@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.21';
+const VERSION='2026-12-21.22';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -80,7 +80,7 @@ return {ok:false,results:[],error:(bing.error||ddg.error||'search unavailable')}
 }
 function sentences(text){return text.split(/(?<=[。！？!?；;\n])|(?<=\.)\s+(?=[A-Z])/).map(s=>s.trim()).filter(Boolean);}
 function extractClaims(text){
-return sentences(text).filter(s=>s.length>=6).slice(0,500).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%|\b(is|are|was|were|has|have|can|cannot|will|increased|decreased|found|shows|causes|contains|located|opened|closed|announced|reported|launched|discovered|published|released)\b|[A-Z]{2,}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)||(s.length>=6&&/(是|為|位於|屬於|有[^。；]{0,10}(顆|個|名|種|座|條)|[一二三四五六七八九十兩]+\s*(顆|個|名|種|座|條|人))/.test(s))||(s.length>=8&&!/[？?]$|我覺得|我認為|建議|請|謝謝|哈哈|虛構|希望|待確認|先確認|前提|設定為/.test(s))}));
+return sentences(text).filter(s=>s.length>=6).slice(0,500).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%|\b(is|are|was|were|has|have|can|cannot|will|increased|decreased|found|shows|causes|contains|located|opened|closed|announced|reported|launched|discovered|published|released)\b|[A-Z]{2,}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)||(s.length>=6&&/(是|為|位於|屬於|有[^。；]{0,10}(顆|個|名|種|座|條)|[一二三四五六七八九十兩]+\s*(顆|個|名|種|座|條|人))/.test(s))||(s.length>=6&&!/[？?]$|我覺得|我認為|建議|請|謝謝|哈哈|虛構|希望|待確認|先確認|前提|設定為/.test(s))}));
 }
 function findLawCitations(text){
 const out=[]; const seen=new Set();
