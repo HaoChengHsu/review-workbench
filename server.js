@@ -72,6 +72,10 @@ const bing=await fetchText('https://www.bing.com/search?cc=TW&setlang=zh-Hant&q=
 if(bing.ok){const results=parseSearchLinks(bing.text,'bing.com'); if(results.length) return {ok:true,engine:'bing',results};}
 const ddg=await fetchText('https://lite.duckduckgo.com/lite/?q='+encodeURIComponent(query),3500);
 if(ddg.ok){const results=parseSearchLinks(ddg.text,'duckduckgo.com'); if(results.length) return {ok:true,engine:'duckduckgo',results};}
+const brave=await fetchText('https://search.brave.com/search?q='+encodeURIComponent(query),3500);
+if(brave.ok){const results=parseSearchLinks(brave.text,'brave.com'); if(results.length) return {ok:true,engine:'brave',results};}
+const yahoo=await fetchText('https://search.yahoo.com/search?p='+encodeURIComponent(query),3500);
+if(yahoo.ok){const results=parseSearchLinks(yahoo.text,'yahoo.com'); if(results.length) return {ok:true,engine:'yahoo',results};}
 return {ok:false,results:[],error:(bing.error||ddg.error||'search unavailable')};
 }
 function sentences(text){return text.split(/(?<=[。！？!?；;\n])|(?<=\.)\s+(?=[A-Z])/).map(s=>s.trim()).filter(Boolean);}
@@ -102,8 +106,8 @@ const known=citations.find(x=>x.known && c.claim.includes(x.law) && c.claim.incl
 if(known){checked.push({claimId:c.id,claim:c.claim,query:'法條庫比對',searchOk:true,verdict:'official_candidate_found',support:'not_verified',note:'法條庫已收錄並附官方條文連結；找到來源不等於內容已支持主張，仍須核對原文',sources:[{title:known.law+'第'+known.article+'條 '+known.title,url:known.officialUrl,host:'law.moj.gov.tw',official:true}]});return;}
 const q=c.claim.replace(/[。！？!?；;]/g,' ').slice(0,80)+(preset==='legal'?' site:law.moj.gov.tw':'');
 const s=await publicSearch(q);
-const tokens=[...new Set((c.claim.match(/[\u4e00-\u9fff]{2,4}/g)||[]).filter(t=>!/(官方|網站|內容|主張|可以|應該|需要|目前|已經)/.test(t)))];
-const relevant=s.results.filter(r=>tokens.filter(t=>r.title.includes(t)).length>=1);
+const tokens=[...new Set([...(c.claim.match(/[\u4e00-\u9fff]{2,4}/g)||[]),...(c.claim.match(/[A-Za-z]{3,}/g)||[])].filter(t=>!/(官方|網站|內容|主張|可以|應該|需要|目前|已經|the|and|new|mission)/i.test(t)))];
+const relevant=s.results.filter(r=>tokens.filter(t=>r.title.toLowerCase().includes(t.toLowerCase())).length>=1);
 const official=relevant.filter(r=>r.official);
 checked.push({claimId:c.id,claim:c.claim,query:q,searchOk:s.ok,
 verdict: official.length?'official_candidate_found':'unverified',support:'not_verified',
