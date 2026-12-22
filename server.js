@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.20';
+const VERSION='2026-12-22.21';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -707,9 +707,16 @@ function detectLegalContradictions(content,add){
     const assertsSeven=(/(仍可|也可以|仍享有|(?<!不)享有|(?<!不)適用|可以|(?<!不)得|(?<!不)能)[^。；]{0,14}(七日|七天|7日|7天)[^。；]{0,12}(解除|退貨|解約|權)/.test(sent)
       ||/(七日|七天|7日|7天)[^。；]{0,10}(解除權|退貨權)[^。；]{0,10}(仍適用|仍享有|不受影響|不排除)/.test(sent))
       &&!/(不一定|未必|不當然|並非一律|不一律)/.test(sent);
-    const negatedExclusion=/(不能|不得|不可|無法|不應)(僅|只|單)?(因|憑|以)[^。；]{0,20}排除[^。；]{0,14}(七日|七天|7日|7天)/.test(sent)||/(不能|不得|不可)[^。；]{0,10}排除[^。；]{0,14}(七日|七天|7日|7天)/.test(sent)&&notInformed;
-    const assertsNoSeven=!negatedExclusion&&/(不適用|排除|無|沒有|不得|不能|不可)[^。；]{0,14}(七日|七天|7日|7天)[^。；]{0,12}(解除|退貨|解約|權)?/.test(sent)
-      ||/(七日|七天|7日|7天)[^。；]{0,10}(解除權|退貨權)[^。；]{0,10}(不適用|被排除|排除)/.test(sent);
+    // 「不能僅因是客製品就認定一定排除」negates the exclusion itself; the
+    // excluded right need not be repeated after 排除.
+    const negatedExclusion=/(不能|不得|不可|無法|不應)(僅|只|單)?(因|憑|以)[^。；]{0,24}排除/.test(sent)
+      ||/(不能|不得|不可)[^。；]{0,16}(認定|認為|主張)[^。；]{0,8}(一定|當然|必然)?排除/.test(sent)
+      ||/(不能|不得|不可)[^。；]{0,10}排除[^。；]{0,14}(七日|七天|7日|7天)/.test(sent)&&notInformed;
+    // Strip the notice clause first: 「沒有告知排除七日解除權」describes the
+    // missing notice, it does not assert the consumer has no 7-day right.
+    const sentNoNotice=sent.replace(/(沒有|未經|未|沒)[^，。；]{0,4}告知[^，。；]{0,16}(七日|七天|7日|7天)[^，。；]{0,8}/g,'');
+    const assertsNoSeven=!negatedExclusion&&/(不適用|排除|無|沒有|不得|不能|不可)[^。；]{0,14}(七日|七天|7日|7天)[^。；]{0,12}(解除|退貨|解約|權)?/.test(sentNoNotice)
+      ||!negatedExclusion&&/(七日|七天|7日|7天)[^。；]{0,10}(解除權|退貨權)[^。；]{0,10}(不適用|被排除|排除)/.test(sentNoNotice);
     if(nonCustom&&assertsNoSeven&&!/(瑕疵|店家自願|業者自願)/.test(sent))
       legal('法律錯誤：僅自現有顏色、尺寸或規格中選擇，不屬依消費者要求之客製化給付，不能以合理例外排除七日解除權（消費者保護法第19條、合理例外準則第2條）',sent,'改為非客製化商品仍適用七日解除權','消費者保護法','19','客製化要件（現有規格選擇非客製）');
     if(exceptionCat&&assertsSeven&&!notInformed&&!/(店家自願|業者自願|自願提供|優於法定|另有約定|瑕疵)/.test(sent))
@@ -1048,8 +1055,7 @@ for(const f of findings){
 // A claim contradicted by an exact rule/element finding is contradicted in
 // verification too; unrelated claims/articles are untouched.
 for(const v of verification){
-  const hits=must.filter(f=>(f.claimIds||[]).includes(v.claimId)
-    &&((f.law&&f.article)||String(f.quote||'')===v.claim||v.claim.includes(String(f.quote||''))));
+  const hits=must.filter(f=>(f.claimIds||[]).includes(v.claimId));
   if(hits.length){
     v.verdict='contradicted'; v.support='contradicted';
     v.findingIds=hits.map(f=>f.id);
@@ -1111,7 +1117,7 @@ const revision=[
 ...nice.map(f=>`${f.issue}｜修正：${f.fix}`),
 '未查證主張改弱確定性措辭並標待確認；法條附 law.moj.gov.tw 官方連結。'
 ].join('\n');
-return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.support!=='supported'&&v.support!=='contradicted').length,candidateClaims:verification.filter(v=>v.verdict==='official_candidate_found').length,notProcessedClaims:verification.filter(v=>v.verdict==='not_processed').length,coverageNote:'覆蓋率=實際完成查證/可查證主張，未處理不計入，不是正確率',completedVerification:verification.filter(v=>v.verdict!=='not_processed').length,confidence,preset,
+return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.support!=='supported'&&v.support!=='contradicted').length,contradictedClaims:verification.filter(v=>v.support==='contradicted').length,candidateClaims:verification.filter(v=>v.verdict==='official_candidate_found').length,notProcessedClaims:verification.filter(v=>v.verdict==='not_processed').length,coverageNote:'覆蓋率=實際完成查證/可查證主張，未處理不計入，不是正確率',completedVerification:verification.filter(v=>v.verdict!=='not_processed').length,confidence,preset,
 checkedAt:new Date().toISOString(),elapsedMs:Date.now()-started,
 mustFix:must,niceToHave:nice,citations,relevantLaws,legalAnalysis,lawLibrary:{total:LAW_DATA.laws.length,byLaw:Object.fromEntries([...new Set(LAW_DATA.laws.map(x=>x.law))].map(n=>[n,LAW_DATA.laws.filter(x=>x.law===n).length])),updated:LAW_DATA.updated},claims,verification,revisionInstruction:revision,
 disclaimer:'規則審查與公開搜尋查證，不用 AI 金鑰；官方來源仍須人工核對原文，法律醫療財務個案請諮詢專業人士。'};
