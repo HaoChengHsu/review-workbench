@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.10';
+const VERSION='2026-12-22.11';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -106,11 +106,25 @@ return out;
 }
 function findRelevantLaws(text,preset){
 if(preset!=='legal'&&!/(刑法|民法|勞基法|勞動基準法|契約|租約|加班|資遣|詐欺|竊盜|傷害|侵權|賠償|結婚|婚姻|離婚|夫妻|外籍配偶|居留|戶籍|工作|雇主|勞工|退休|育嬰|性騷擾|職災|消費|退貨|廣告|定型化|公平交易|信用卡|電子支付|食品|標示)/.test(text)) return [];
+const marriageContext=/(結婚|婚姻|婚宴|婚禮|宴客|夫妻)/.test(text);
+const realEstateContext=/(不動產|房地產|土地|房屋買賣|房產|抵押權|地上權)/.test(text);
 return LAW_DATA.laws.map(x=>{
 let score=0; for(const k of (x.keywords||[])) if(k.length>=2&&text.includes(k)) score+=k.length;
 if(text.includes(x.title)) score+=8;
+// Topic-first selection: legal relationship/issue before generic keywords such as 登記.
+const topicBoost=[
+ [/結婚|婚姻|婚宴|婚禮|宴客/,'民法','982',80],[/行為能力/,'民法','13',70],[/成年|成人|未成年/,'民法','12',60],
+ [/出勤紀錄|出勤記錄|打卡紀錄/,'勞動基準法','30',80],[/補休/,'勞動基準法','32-1',80],
+ [/特休|特別休假/,'勞動基準法','38',80],[/延長工時|加班|合計[^。；]{0,8}工時|總工時/,'勞動基準法','32',70],
+ [/正常工時|正常工作時間|每週工時|每日工時/,'勞動基準法','30',60],[/預扣|扣薪|預先扣/,'勞動基準法','26',70],
+ [/告訴乃論|知悉犯人/,'刑事訴訟法','237',80],[/撤回告訴|辯論終結/,'刑事訴訟法','238',80],
+ [/通訊交易|訪問交易|七日解除|七天退貨|7日解除/,'消費者保護法','19',80]];
+for(const [re,law,article,boost] of topicBoost) if(re.test(text)&&x.law===law&&String(x.article)===article)score+=boost;
 return {...x,score,officialUrl:officialLawUrl(x.pcode,x.article)};
-}).filter(x=>x.score>=2).sort((a,b)=>b.score-a.score).slice(0,12);
+}).filter(x=>x.score>=2)
+.filter(x=>!(marriageContext&&!realEstateContext&&x.law==='民法'&&String(x.article)==='758'))
+.filter(x=>!(x.law==='勞動基準法'&&String(x.article)==='83'&&!/勞資會議/.test(text)))
+.sort((a,b)=>b.score-a.score).slice(0,12);
 }
 async function verifyClaims(claims, preset, citations=[]){
 const checked=[];
@@ -285,82 +299,280 @@ function detectContradictions(content,add){
 function detectLegalContradictions(content,add){
   const ss=sentences(content);
   const num=x=>/^\d+$/.test(x)?parseInt(x,10):cnToNum(x);
+  const NUM='[0-9]+|[一二三四五六七八九十百千萬兩]+';
+  // Every legal finding carries an exact law/article/element binding. The
+  // analysis layer must never propagate a contradiction to other articles
+  // merely because they share a statute name or a keyword.
+  const legal=(issue,quote,fix,law,article,element)=>
+    add('must-fix',issue,quote,fix,{law,article:String(article),articles:[{law,article:String(article)}],element});
+
   for(const sent of ss){
     const negated=/(不是|並非|並未|非一律|不一律|不代表|不當然|不一定|不得|禁止|不可|不能|不應|沒有|未必|推定無罪|無罪推定|不構成|未經判決)/.test(sent);
-    // Adult age: Taiwan Civil Code art.12, 18. Skip foreign/historical/other-age contexts.
-    if(/(成年|成人)/.test(sent)&&!/(外國|日本|韓國|美國|英國|舊法|修法前|2023年以前|結婚年齡|投票年齡|飲酒年齡|駕駛年齡|刑事責任年齡)/.test(sent)){
-      const m=sent.match(/(?:滿|年滿|達到|到|是|為|須|要)?\s*(?<![0-9])([0-9]{1,2}|[一二三四五六七八九十]{1,4})(?![0-9])\s*歲[^。；]{0,10}?(?:才)?(?:成年|成人)|(?:成年|成人)[^。；0-9]{0,10}?(?<![0-9])([0-9]{1,2}|[一二三四五六七八九十]{1,4})(?![0-9])\s*歲/);
-      const v=m?num(m[1]||m[2]):null;
-      if(v!=null&&v!==18&&!negated)add('must-fix',`法律錯誤：台灣滿18歲為成年，不是${v}歲（民法第12條）`,sent,'改為滿18歲成年，並附官方條文連結');
-    }
-    // Element contradiction from candidate rules: Civil Code art.12/13/982.
-    // Age vs adult status (both directions), guarding correct negations.
-    {
-      const am=sent.match(/(?<![0-9])([0-9]{1,2}|[一二三四五六七八九十]{1,4})(?![0-9])\s*歲/);
-      const age=am?num(am[1]):null;
-      const foreign=/(外國|日本|韓國|美國|英國|舊法|修法前|2023年以前|投票|飲酒|駕駛|刑事責任)/.test(sent);
-      if(age!=null&&!foreign){
-        if(age>=18&&/(非成年人|未成年人|不是成年人|尚未成年|不算成年|還未成年)/.test(sent)&&!/(不是|並非|並未)未成年/.test(sent))
-          add('must-fix',`法律錯誤：滿18歲為成年，${age}歲不是未成年人（民法第12條）`,sent,'改為滿18歲成年');
-        if(age<18&&/(是成年人|已成年|屬於成年人|為成年人)/.test(sent)&&!/(不是|並非|尚未|還未|未)成年/.test(sent))
-          add('must-fix',`法律錯誤：滿18歲才成年，${age}歲尚未成年（民法第12條）`,sent,'改為未滿18歲為未成年人');
-        // Capacity: under 7 none; 7-17 limited (married-minor exception guarded).
-        if(/(完全行為能力|完全能力)/.test(sent)&&age<18&&!/(已結婚|結婚者)/.test(sent)&&!/(沒有|不具|不具備|無)完全/.test(sent))
-          add('must-fix',age<7?`法律錯誤：未滿7歲無行為能力，${age}歲不具完全行為能力（民法第13條）`:`法律錯誤：滿7歲以上未成年人僅有限制行為能力，${age}歲不具完全行為能力（民法第13條）`,sent,'依年齡改為無行為能力或限制行為能力');
-        if(age<7&&/限制行為能力/.test(sent)&&!/(不是|並非|沒有|無)限制/.test(sent))
-          add('must-fix',`法律錯誤：未滿7歲無行為能力，不是限制行為能力（民法第13條）`,sent,'改為無行為能力');
-        if(age>=7&&age<18&&/(無行為能力)/.test(sent)&&!/(不是|並非|監護宣告)/.test(sent))
-          add('must-fix',`法律錯誤：滿7歲以上未成年人有限制行為能力，原則不是無行為能力（民法第13條）`,sent,'改為限制行為能力；監護宣告另論');
+    const clauses=sent.split(/[，,；;、]/).map(x=>x.trim()).filter(Boolean);
+    const foreignAge=/(外國|日本|韓國|美國|英國|舊法|修法前|2023年以前|投票年齡|飲酒年齡|駕駛年齡|刑事責任年齡)/.test(sent);
+
+    // ---- Civil Code art.12/13: age interval vs adult/capacity category ----
+    if(!foreignAge){
+      // Threshold statements ("成年年齡是20歲", "滿20歲才成年", bare "19歲成年。")
+      const threshold=sent.match(new RegExp(`(?:成年年齡|成年門檻)[^。；0-9一二三四五六七八九十]{0,8}(${NUM})\\s*歲|(?:滿|年滿|達到|須滿|要滿)\\s*(${NUM})\\s*歲\\s*才(?:能)?(?:成年|算成年)|(${NUM})\\s*歲\\s*才(?:算|是)?成年|成年[^。；0-9一二三四五六七八九十]{0,8}?(?:是|為)\\s*(${NUM})\\s*歲`));
+      const bare=sent.match(new RegExp(`^(${NUM})\\s*歲(?:成年|成人)[。！!]?$`));
+      const tv=threshold?num(threshold[1]||threshold[2]||threshold[3]||threshold[4]):(bare?num(bare[1]):null);
+      if(tv!=null&&tv!==18)
+        legal(`法律錯誤：台灣滿18歲為成年，不是${tv}歲（民法第12條）`,sent,'改為滿18歲成年，並附官方條文連結','民法','12','成年年齡');
+      for(const clause of clauses){
+        const am=clause.match(new RegExp(`(未滿|不滿|小於|滿|年滿|達到)?\\s*(?<![0-9])(${NUM})(?![0-9])\\s*歲`));
+        if(!am)continue;
+        const prefix=am[1]||'', age=num(am[2]);
+        if(age==null)continue;
+        let lo=age, hi=age;
+        if(/未滿|不滿|小於/.test(prefix)){lo=0;hi=age-1;}
+        else if(/滿|年滿|達到/.test(prefix)){lo=age;hi=Infinity; if(/未成年/.test(clause))hi=17;}
+        const disjoint=(a,b)=>hi<a||lo>b;
+        const subset=(a,b)=>lo>=a&&hi<=b;
+        const marriedGuard=/(已結婚|結婚者|外國|涉外)/.test(clause);
+        // Adult / non-adult assertions (positive and negated).
+        const negAdult=/(非成年人|未成年人|不是成年人|尚未成年|還未成年|不算成年|不是成年|並非成年)/.test(clause)
+          &&!/(不是|並非|並未)未成年/.test(clause);
+        const posAdult=!negAdult&&/(是成年人|已成年|屬於成年人|為成年人|是成年|成年了)/.test(clause);
+        if(posAdult&&disjoint(18,Infinity)&&tv==null)
+          legal(`法律錯誤：滿18歲才成年，${prefix}${age}歲尚未成年（民法第12條）`,sent,'改為未滿18歲為未成年人','民法','12','成年身分');
+        if(negAdult&&subset(18,Infinity))
+          legal(`法律錯誤：滿18歲為成年，${prefix}${age}歲不是未成年人（民法第12條）`,sent,'改為滿18歲成年','民法','12','成年身分');
+        // Capacity assertions. 完全民事行為能力 / 完全行為能力 / 完全能力.
+        const capComplete=/(完全(?:民事)?行為能力|完全能力)/.test(clause);
+        const capLimited=/限制(?:民事)?行為能力/.test(clause);
+        const capNone=/(無(?:民事)?行為能力|沒有(?:民事)?行為能力|不具(?:民事)?行為能力)/.test(clause)&&!capComplete&&!capLimited;
+        const negComplete=/(不具|沒有|無|不是|並非)[^。；]{0,4}完全(?:民事)?(?:行為)?能力/.test(clause);
+        const negLimited=/(不是|並非|沒有|無)限制(?:民事)?行為能力/.test(clause);
+        const negNone=/(不是|並非)無(?:民事)?行為能力/.test(clause);
+        if(capComplete&&!negComplete&&!marriedGuard&&disjoint(18,Infinity))
+          legal(hi<7?`法律錯誤：未滿7歲無行為能力，${prefix}${age}歲不具完全行為能力（民法第13條）`
+                     :`法律錯誤：滿7歲以上未成年人僅有限制行為能力，${prefix}${age}歲不具完全行為能力（民法第13條）`,
+                sent,'依年齡改為無行為能力或限制行為能力','民法','13','完全行為能力');
+        if(capLimited&&!negLimited&&disjoint(7,17))
+          legal(hi<7?`法律錯誤：未滿7歲無行為能力，不是限制行為能力（民法第13條）`
+                     :`法律錯誤：滿18歲為成年，原則具完全行為能力，不是限制行為能力（民法第12條、第13條）`,
+                sent,'依年齡改為無行為能力、限制行為能力或完全行為能力','民法','13','限制行為能力');
+        if(capNone&&!negNone&&disjoint(0,6)&&!/(監護宣告)/.test(clause))
+          legal(`法律錯誤：未滿7歲才無行為能力，滿7歲以上未成年人有限制行為能力（民法第13條）`,sent,'改為限制行為能力；監護宣告另論','民法','13','無行為能力');
+        if(negComplete&&subset(18,Infinity)&&!/(監護宣告)/.test(clause))
+          legal(`法律錯誤：滿18歲為成年，原則具完全行為能力（民法第12條、第13條）`,sent,'刪除不具完全行為能力敘述；監護宣告另論','民法','13','完全行為能力');
+        if(negNone&&subset(0,6))
+          legal(`法律錯誤：未滿7歲無行為能力（民法第13條）`,sent,'改為未滿7歲無行為能力','民法','13','無行為能力');
       }
     }
-    // Marriage form art.982: written + 2+ witnesses signing + household registration.
-    if(/(結婚|婚姻|婚宴|婚禮)/.test(sent)){
-      const regGuard=/(仍須|必須|應向|須向|不能免|不得免|不可免|無法免|不免|仍應)[^。；]{0,8}登記|登記[^。；]{0,6}(不可少|必要|才成立|始成立)/.test(sent);
-      if(!regGuard&&/(婚宴|婚禮|儀式|證人|宴客|公開儀式)[^。；]{0,20}(免登記|不用登記|無須登記|無需登記|不必登記|不須登記|即可成立|就成立|即成立|就算結婚|就是結婚)/.test(sent))
-        add('must-fix','法律錯誤：結婚須書面、二人以上證人簽名並向戶政機關登記，婚宴或證人不能免登記（民法第982條）',sent,'補上書面、二人以上證人簽名與戶政登記三要件');
-      if(!regGuard&&/(結婚|婚姻)[^。；]{0,16}(免登記|不用登記|無須登記|無需登記|不必登記|不須登記)/.test(sent))
-        add('must-fix','法律錯誤：結婚應向戶政機關登記，不能免登記（民法第982條）',sent,'改為須向戶政機關為結婚登記');
-      const wm=sent.match(/(?:只需|只要|僅需|僅要|有|須|需要)?\s*(?<![0-9])([0-9]|[一二兩])(?![0-9])\s*(?:名|位|個)?證人/);
+
+    // ---- Civil Code art.982: written + 2+ witnesses signing + registration ----
+    if(/(結婚|婚姻|婚宴|婚禮|宴客)/.test(sent)&&!/(外國|涉外|舉行地法|本國法)/.test(sent)){
+      const regGuard=/(仍須|必須|應向|須向|應辦|須辦|不能免|不得免|不可免|無法免|不免|仍應|仍要|還要)[^。；]{0,10}登記|登記[^。；]{0,8}(不可少|必要|才成立|始成立|才生效|始生效)/.test(sent);
+      const noReg=/(免登記|不用登記|無須登記|無需登記|不必登記|不須登記|不必辦[^。；]{0,6}登記|不用辦[^。；]{0,6}登記|無須辦[^。；]{0,6}登記|不用去[^。；]{0,10}登記|不必去[^。；]{0,10}登記|無須去[^。；]{0,10}登記|不用到[^。；]{0,10}登記|不辦登記|未登記[^。；]{0,12}(仍|也|一樣|照樣)[^。；]{0,8}(成立|生效|合法|有效)|登記[^。；]{0,8}(只是形式|不影響成立|不影響效力|可有可無))/.test(sent);
+      const ceremonyOnly=/(婚宴|婚禮|儀式|宴客|公開儀式|同居|證人簽名|證人簽字|有證人)[^。；]{0,24}(即可生效|就能生效|便能生效|就生效|即生效|即可成立|就能成立|就成立|即成立|就算結婚|就是結婚|婚姻成立|結婚成立)/.test(sent);
+      if(!regGuard&&(noReg||ceremonyOnly))
+        legal('法律錯誤：結婚須書面、二人以上證人簽名並向戶政機關登記，宴客、儀式或證人簽名不能免登記（民法第982條）',sent,'補上書面、二人以上證人簽名與戶政登記三要件','民法','982','結婚登記要件');
+      if(/(結婚|婚姻)[^。；]{0,20}(口頭|不用書面|無須書面|無需書面|不必書面|不須書面|沒有書面)[^。；]{0,16}(成立|生效|即可|就可以|有效)?/.test(sent)
+         &&!/(仍須|必須|應以|須以|不能免|不得免)[^。；]{0,6}書面/.test(sent))
+        legal('法律錯誤：結婚應以書面為之，口頭約定不能取代書面、二人以上證人簽名與戶政登記（民法第982條）',sent,'改為書面、二人以上證人簽名並向戶政機關登記','民法','982','結婚書面要件');
+      if(/證人[^。；]{0,12}(不用簽名|無須簽名|無需簽名|不必簽名|不須簽名|不用簽|不必簽)/.test(sent))
+        legal('法律錯誤：結婚須二人以上證人之簽名（民法第982條）',sent,'改為二人以上證人簽名','民法','982','證人簽名要件');
+      if(/(結婚|婚姻)[^。；]{0,16}(不用證人|無須證人|無需證人|不必證人|不須證人|沒有證人|無證人)[^。；]{0,12}(成立|生效|即可|就可以|有效)?/.test(sent))
+        legal('法律錯誤：結婚須二人以上證人簽名，不能沒有證人（民法第982條）',sent,'改為二人以上證人簽名','民法','982','證人人數要件');
+      const wm=sent.match(new RegExp(`(?:只需|只要|僅需|僅要|有|須|需要|由)?\\s*(?<![0-9])(${NUM})(?![0-9])\\s*(?:名|位|個)?證人`));
       const wv=wm?num(wm[1]==='兩'?'二':wm[1]):null;
       if(wv!=null&&wv<2&&!/(不足|不夠|至少|二人以上|兩人以上|2人以上)/.test(sent))
-        add('must-fix',`法律錯誤：結婚須二人以上證人簽名，${wv}名證人不足（民法第982條）`,sent,'改為二人以上證人簽名');
+        legal(`法律錯誤：結婚須二人以上證人簽名，${wv}名證人不足（民法第982條）`,sent,'改為二人以上證人簽名','民法','982','證人人數要件');
     }
-    // Normal working hours: LSA art.30, 8/day 40/week. Skip flexible-hours schemes.
-    if(/(正常工時|正常上班時間|正常工作時間|法定工時|每日工時|每天工時|一日工時|每週工時|每星期工時|一週工時)/.test(sent)&&!/(變形工時|彈性工時|四週|八週|二週)/.test(sent)){
-      const d=sent.match(/(?:每日|每天|一日|一天|正常工時|正常上班時間|正常工作時間)[^。；0-9]{0,16}?(?<![0-9])([0-9]{1,2}|[一二三四五六七八九十]{1,4})(?![0-9])\s*(?:個)?小時/);
-      const w=sent.match(/(?:每週|每星期|一週|一星期)[^。；0-9]{0,20}?(?<![0-9])([0-9]{1,3}|[一二三四五六七八九十百]{1,6})(?![0-9])\s*(?:個)?小時/)||sent.match(/正常工時\s*(?<![0-9])([0-9]{1,3}|[一二三四五六七八九十百]{1,6})(?![0-9])\s*(?:個)?小時/);
-      const dv=d?num(d[1]):null, wv=w?num(w[1]):null;
-      // A single "正常工時X小時" with X>12 is weekly; X<=12 daily.
-      if(dv!=null&&dv!==8&&dv<=12&&!negated)add('must-fix',`法律錯誤：正常工時每日不得超過8小時，不是${dv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
-      if(wv!=null&&wv!==40&&wv>12&&!negated)add('must-fix',`法律錯誤：正常工時每週不得超過40小時，不是${wv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
+
+    // ---- Labor Standards Act art.30/32: normal vs extension vs daily total ----
+    const flexGuard=/(變形工時|彈性工時|四週|八週|二週|30條之1|第30-1條|責任制|84條之1|第84-1條)/.test(sent);
+    const disasterGuard=/(天災|事變|突發事件)/.test(sent);
+    const hoursNear=(clause,re)=>{const m=clause.match(re);return m?num(m[1]):null;};
+    for(const clause of clauses){
+      const isTotal=/(合計|總計|加總|總工時|總時數)/.test(clause)&&/(工時|工作時間|上班時間|延長|加班)/.test(clause);
+      if(isTotal&&/(每日|每天|一日|一天|當日)/.test(clause)){
+        const v=hoursNear(clause,new RegExp(`(?:合計|總計|加總|總工時|總時數)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`))
+             ??hoursNear(clause,new RegExp(`(?:不超過|不得超過|上限|最多|可達|達|為|是)\\s*(${NUM})\\s*(?:個)?小時`));
+        if(v!=null&&v>12&&!disasterGuard)
+          legal(`法律錯誤：延長工時連同正常工時，每日合計不得超過12小時，不是${v}小時（勞動基準法第32條）`,sent,'改為每日合計上限12小時；天災事變突發事件例外另論','勞動基準法','32','每日正常加延長工時合計上限');
+        else if(v!=null&&v<12&&/(法定|法律|勞基法|勞動基準法)[^。；]{0,16}(上限|不得超過|最多)/.test(clause)&&!/(公司|雇主|內規|約定|政策)/.test(clause))
+          legal(`法律錯誤：法定每日正常工時連同延長工時合計上限為12小時，不是${v}小時（勞動基準法第32條）`,sent,'區分法定上限與公司較嚴格內規','勞動基準法','32','每日正常加延長工時合計上限');
+      }
+      if(!flexGuard&&!isTotal){
+        const dv=hoursNear(clause,new RegExp(`(?:每日|每天|一日|一天)[^。；]{0,10}?(?:正常工時|正常工作時間|正常上班時間)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`))
+              ??hoursNear(clause,new RegExp(`(?:正常工時|正常工作時間|正常上班時間)[^。；]{0,8}?(?:每日|每天|一日|一天)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`));
+        if(dv!=null&&dv>8&&!negated)
+          legal(`法律錯誤：正常工時每日不得超過8小時，不是${dv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條','勞動基準法','30','每日正常工時上限');
+        const wv=hoursNear(clause,new RegExp(`(?:每週|每星期|一週|一星期)[^。；]{0,10}?(?:正常工時|正常工作時間|正常上班時間)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`))
+              ??hoursNear(clause,new RegExp(`(?:正常工時|正常工作時間|正常上班時間)[^。；]{0,8}?(?:每週|每星期|一週|一星期)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`))
+              ??(/(正常工時|正常工作時間|正常上班時間)/.test(sent)?hoursNear(clause,new RegExp(`(?:每週|每星期|一週|一星期)\\s*(${NUM})\\s*(?:個)?小時`)):null);
+        if(wv!=null&&wv>40&&!negated)
+          legal(`法律錯誤：正常工時每週不得超過40小時，不是${wv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條','勞動基準法','30','每週正常工時上限');
+      }
+      // Monthly extension: 46 principle; 47-54 only with union/labor-management consent; >54 never (usual case).
+      if(/(延長工時|加班)/.test(clause)&&/(每月|一個月|當月)/.test(clause)&&!disasterGuard){
+        const mv=hoursNear(clause,new RegExp(`(?:每月|一個月|當月)[^。；]{0,16}?(?:延長工時|加班)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`))
+              ??hoursNear(clause,new RegExp(`(?:延長工時|加班)[^。；]{0,10}?(?:每月|一個月|當月)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`));
+        const consent=/(工會同意|勞資會議同意|經同意|取得同意)/.test(sent);
+        const noConsent=/(無須同意|無需同意|不必同意|不須同意|未經同意|不用同意|雇主自行|雇主單方)/.test(sent);
+        if(mv!=null&&mv>54)
+          legal(`法律錯誤：每月延長工時原則不得超過46小時，經工會或勞資會議同意至多54小時，不是${mv}小時（勞動基準法第32條）`,sent,'改為46小時原則、同意後至多54小時且每3個月不超過138小時','勞動基準法','32','每月延長工時上限');
+        else if(mv!=null&&mv>46&&noConsent)
+          legal(`法律錯誤：每月延長工時超過46小時須經工會或勞資會議同意，至多54小時（勞動基準法第32條）`,sent,'補上同意要件與每3個月138小時上限','勞動基準法','32','每月延長工時同意要件');
+      }
+      if(/(延長工時|加班)/.test(clause)&&/(每三個月|每3個月|三個月內|3個月內)/.test(clause)){
+        const qv=hoursNear(clause,new RegExp(`(${NUM})\\s*(?:個)?小時`));
+        if(qv!=null&&qv>138&&!disasterGuard)
+          legal(`法律錯誤：延長工時每3個月不得超過138小時，不是${qv}小時（勞動基準法第32條）`,sent,'改為每3個月138小時上限','勞動基準法','32','三個月延長工時上限');
+      }
     }
-    // Withholding wages: LSA art.26 prohibits advance deduction as penalty/compensation.
-    if(/(預扣|預先扣|先扣|事先扣除|預先扣除|事先[^。；]{0,6}扣除|預先[^。；]{0,6}扣除|從(工資|薪資|薪水)[^。；]{0,4}扣除|扣薪|扣工資)[^。；]{0,8}(工資|薪資|薪水|薪)?/.test(sent)&&/(預扣|預先扣|先扣|事先扣除|預先扣除|事先[^。；]{0,6}扣除|預先[^。；]{0,6}扣除|從(工資|薪資|薪水)[^。；]{0,4}扣除|扣薪|扣工資)/.test(sent)&&!/(不得|禁止|不可|不能|不應|違法|依法扣繳|扣繳|所得稅|勞保|健保|勞退)/.test(sent)
-       &&/(雇主|公司|可以|得|合法|有權|作為|當作|違約金|賠償|保證金|罰款|扣款)/.test(sent))
-      add('must-fix','法律錯誤：雇主不得預扣勞工工資作為違約金或賠償費用（勞動基準法第26條）',sent,'刪除預扣工資敘述；損害賠償應另循合法途徑');
+    // Explicit normal + extension figures in one sentence.
+    {
+      const nm=sent.match(new RegExp(`正常工時\\s*(${NUM})\\s*(?:個)?小時`));
+      const em=sent.match(new RegExp(`(?:延長工時|加班)\\s*(${NUM})\\s*(?:個)?小時`));
+      if(nm&&em&&/(每日|每天|一日|一天|合計|總計)/.test(sent)){
+        const total=num(nm[1])+num(em[1]);
+        if(total>12&&!disasterGuard)
+          legal(`法律錯誤：正常工時${num(nm[1])}小時加延長工時${num(em[1])}小時合計${total}小時，超過每日12小時上限（勞動基準法第32條）`,sent,'調整正常與延長工時，合計不得超過12小時','勞動基準法','32','每日正常加延長工時合計上限');
+      }
+    }
+
+    // ---- LSA art.30 attendance records ----
+    if(/(出勤紀錄|出勤記錄|打卡紀錄|出勤情形)/.test(sent)){
+      const keep=sent.match(new RegExp(`(?:保存|保留)\\s*(${NUM})\\s*年`));
+      const kv=keep?num(keep[1]):null;
+      if(kv!=null&&kv<5)
+        legal(`法律錯誤：雇主應置備勞工出勤紀錄並保存5年，不是${kv}年（勞動基準法第30條）`,sent,'改為保存5年','勞動基準法','30','出勤紀錄保存期間');
+      if(/(不必|無須|無需|不須|不用)[^。；]{0,8}(置備|備置|保存|記載)[^。；]{0,8}出勤/.test(sent)||/出勤紀錄[^。；]{0,10}(不必|無須|無需|不須|不用)(置備|備置|保存)/.test(sent))
+        legal('法律錯誤：雇主應置備勞工出勤紀錄並保存5年（勞動基準法第30條）',sent,'改為應置備並保存5年','勞動基準法','30','出勤紀錄置備義務');
+      if(!/(不得拒絕|不能拒絕|不可拒絕|不應拒絕)/.test(sent)&&(
+         /(申請|請求)[^。；]{0,16}(副本|影本|摘要)[^。；]{0,20}(可以拒絕|(?<!不)得拒絕|可拒絕|雇主拒絕|不提供|可以不給|得不給)/.test(sent)
+         ||/(副本|影本|摘要)[^。；]{0,16}(雇主|公司)[^。；]{0,8}(可以拒絕|(?<!不)得拒絕|可拒絕|不提供)/.test(sent)))
+        legal('法律錯誤：勞工申請出勤紀錄副本或影本，雇主不得拒絕（勞動基準法第30條）',sent,'改為雇主不得拒絕提供副本或影本','勞動基準法','30','出勤紀錄副本提供義務');
+      if(/(只|僅)[^。；]{0,8}記載到小時|記載[^。；]{0,8}以小時為單位|不必記載到分鐘|無須記載到分鐘|不用記載分鐘/.test(sent))
+        legal('法律錯誤：出勤紀錄應逐日記載勞工出勤情形至分鐘為止（勞動基準法第30條）',sent,'改為逐日記載至分鐘','勞動基準法','30','出勤紀錄記載精確度');
+    }
+
+    // ---- LSA art.32-1 compensatory leave ----
+    if(/補休/.test(sent)){
+      const workerChoice=/(依勞工意願|勞工意願|勞工選擇|勞工依意願)/.test(sent);
+      if(!workerChoice&&/(雇主|公司)[^。；]{0,14}(強制|命令|要求|指定|單方|自行決定|安排)[^。；]{0,10}補休/.test(sent)
+         ||/(只能|一律|必須|不得領|不能領|不必給|不用給|無須給)[^。；]{0,12}(補休|加班費)/.test(sent)&&/(雇主|公司|加班)/.test(sent)&&!/(依勞工意願|勞工選擇)/.test(sent))
+        legal('法律錯誤：補休須依勞工意願選擇並經雇主同意，雇主不能強制以補休取代加班費（勞動基準法第32-1條）',sent,'改為勞工依意願選擇補休並經雇主同意；未補休時數應給工資','勞動基準法','32-1','補休意願與同意要件');
+      if(/(勞工|員工)[^。；]{0,14}(自行決定|單方決定|直接決定)[^。；]{0,10}補休/.test(sent)&&/(雇主不得拒絕|公司不得拒絕|無須雇主同意|無需雇主同意|不必雇主同意|不須雇主同意)/.test(sent))
+        legal('法律錯誤：補休須依勞工意願選擇並經雇主同意（勞動基準法第32-1條）',sent,'補上經雇主同意要件','勞動基準法','32-1','補休意願與同意要件');
+      if(/(期限屆期|期限屆滿|到期|契約終止|離職)[^。；]{0,20}(未補休|沒補休|未休)[^。；]{0,20}(不給工資|不用給工資|無須給工資|不發工資|失效|歸零|沒收|消滅|作廢)/.test(sent)
+         ||/(未補休|沒補休)[^。；]{0,16}(不給工資|不用給工資|失效|歸零|沒收|作廢)/.test(sent))
+        legal('法律錯誤：補休期限屆期或契約終止未補休之時數，應依延長工時或休息日工作當日工資計算標準發給工資（勞動基準法第32-1條）',sent,'改為未補休時數應發給工資','勞動基準法','32-1','未補休時數工資給付');
+      if(/(補休期限|期限)[^。；]{0,12}(雇主|公司)[^。；]{0,8}(單方|自行|任意)(決定|訂定|指定)/.test(sent))
+        legal('法律錯誤：補休期限由勞雇雙方協商（勞動基準法第32-1條）',sent,'改為勞雇雙方協商補休期限','勞動基準法','32-1','補休期限協商');
+      if(/補休時數[^。；]{0,14}(一半|二分之一|少於實際|低於實際|折半)/.test(sent))
+        legal('法律錯誤：補休應依勞工實際工作之時數計算補休時數（勞動基準法第32-1條）',sent,'改為依實際工作時數計算','勞動基準法','32-1','補休時數計算');
+    }
+
+    // ---- LSA art.38 annual leave ----
+    if(/(特休|特別休假)/.test(sent)){
+      const tiers=[[/(?:滿|年資)?\s*(?:半年|六個月|6個月)/,3,'滿6個月以上1年未滿'],
+                   [/(?:滿|年資)?\s*(?:一年|1年)/,7,'滿1年以上2年未滿'],
+                   [/(?:滿|年資)?\s*(?:二年|兩年|2年)/,10,'滿2年以上3年未滿'],
+                   [/(?:滿|年資)?\s*(?:三年|3年)/,14,'滿3年以上5年未滿'],
+                   [/(?:滿|年資)?\s*(?:五年|5年)/,15,'滿5年以上10年未滿']];
+      for(const clause of clauses){
+        if(!/(特休|特別休假|休假|日|天)/.test(clause))continue;
+        for(const [re,expected,label] of tiers){
+          if(!re.test(clause))continue;
+          const dm=clause.match(new RegExp(`(?:特休|特別休假|休假)?[^。；0-9一二三四五六七八九十]{0,10}(${NUM})\\s*(?:日|天)`));
+          if(!dm)continue;
+          const dv=num(dm[1]);
+          const betterPolicy=/(公司|雇主|契約|約定|內規)[^。；]{0,12}(給|提供|優於|高於)/.test(clause)||/優於法定/.test(clause);
+          if(dv!=null&&dv!==expected&&!(dv>expected&&betterPolicy))
+            legal(`法律錯誤：${label}特別休假為${expected}日，不是${dv}日（勞動基準法第38條）`,sent,'依年資級距修正特別休假日數','勞動基準法','38','特別休假年資級距');
+          break;
+        }
+      }
+      if(/(年度終結|年底|契約終止|離職)[^。；]{0,20}(未休|沒休)[^。；]{0,20}(不給工資|不用給工資|無須給工資|不發工資|失效|歸零|沒收|作廢)/.test(sent)
+         ||/(未休特休|特休未休|未休之日數|未休日數)[^。；]{0,16}(不給工資|不用給工資|失效|歸零|沒收|作廢)/.test(sent))
+        legal('法律錯誤：特別休假因年度終結或契約終止未休之日數，雇主應發給工資；遞延後仍未休亦同（勞動基準法第38條）',sent,'改為未休日數應發給工資','勞動基準法','38','未休特別休假工資給付');
+      if(/(雇主|公司)[^。；]{0,14}(任意排定|單方排定|自行排定|強制排定|指定日期|命令休完|強制休完)[^。；]{0,10}(特休|特別休假)?/.test(sent)&&!/(協商|急迫需求)/.test(sent))
+        legal('法律錯誤：特別休假期日由勞工排定，雇主僅得基於企業經營急迫需求或勞工個人因素協商調整（勞動基準法第38條）',sent,'改為勞工排定、雙方協商調整','勞動基準法','38','特別休假期日排定');
+      if(/特休[^。；]{0,14}(無限遞延|一直遞延|永遠遞延|遞延[^。；]{0,10}不給工資)/.test(sent))
+        legal('法律錯誤：年度終結未休特休僅得經協商遞延至次一年度，次一年度終結或契約終止仍未休應發給工資（勞動基準法第38條）',sent,'改為協商遞延至次一年度，仍未休應給工資','勞動基準法','38','特別休假遞延');
+    }
+
+    // ---- LSA art.26 withholding wages ----
+    if(/(預扣|預先扣|先扣|事先扣除|預先扣除|事先[^。；]{0,6}扣除|預先[^。；]{0,6}扣除|從(工資|薪資|薪水)[^。；]{0,6}扣除|扣薪|扣工資)/.test(sent)
+       &&!/(不得|禁止|不可|不能|不應|違法|依法扣繳|扣繳|所得稅|勞保|健保|勞退|法院扣押|強制執行)/.test(sent)
+       &&/(雇主|公司|可以|得|合法|有權|作為|當作|違約金|賠償|保證金|罰款|扣款|同意)/.test(sent))
+      legal('法律錯誤：雇主不得預扣勞工工資作為違約金或賠償費用，經同意亦不能據此預扣（勞動基準法第26條）',sent,'刪除預扣工資敘述；損害賠償應另循合法途徑','勞動基準法','26','禁止預扣工資');
+
+    // ---- Criminal Procedure art.237/238 complaint period and withdrawal ----
+    if(/(告訴乃論|告訴期間|知悉犯人|得為告訴之人)/.test(sent)){
+      const pm=sent.match(new RegExp(`(?:知悉犯人|知悉|告訴期間|提出告訴|告訴)[^。；]{0,20}?(${NUM})\\s*(個月|月|年)`));
+      if(pm){
+        const months=pm[2]==='年'?num(pm[1])*12:num(pm[1]);
+        if(months!=null&&months!==6)
+          legal(`法律錯誤：告訴乃論之罪應自得為告訴之人知悉犯人之時起於6個月內告訴，不是${pm[1]}${pm[2]}（刑事訴訟法第237條）`,sent,'改為知悉犯人時起6個月內','刑事訴訟法','237','告訴期間');
+      }
+      if(/(告訴期間|六個月|6個月)[^。；]{0,16}(自犯罪|從犯罪|犯罪時|案發|發生時)[^。；]{0,8}(起算|計算)/.test(sent)&&!/(知悉犯人)/.test(sent))
+        legal('法律錯誤：告訴期間自得為告訴之人知悉犯人之時起算，不是自犯罪或案發時起算（刑事訴訟法第237條）',sent,'改為知悉犯人時起6個月內','刑事訴訟法','237','告訴期間起算');
+      if(/一人遲誤[^。；]{0,16}(效力及於他人|其他人也|全部失效|所有人失效)/.test(sent))
+        legal('法律錯誤：得為告訴之人有數人，其一人遲誤期間者，其效力不及於他人（刑事訴訟法第237條）',sent,'改為遲誤效力不及於他人','刑事訴訟法','237','告訴期間遲誤效力');
+    }
+    if(/撤回/.test(sent)&&/告訴/.test(sent)){
+      if(/(第一審辯論終結後|辯論終結後|判決後|第二審|上訴後)[^。；]{0,16}(仍可|還可|可以|得|能夠)?[^。；]{0,6}撤回/.test(sent)
+         ||/撤回告訴[^。；]{0,20}(第一審辯論終結後|辯論終結後|判決後|第二審|上訴後)/.test(sent))
+        legal('法律錯誤：告訴乃論之罪，告訴人僅得於第一審辯論終結前撤回告訴（刑事訴訟法第238條）',sent,'改為第一審辯論終結前得撤回','刑事訴訟法','238','撤回告訴期限');
+      if(/撤回告訴後[^。；]{0,16}(仍可|還可|可以|得|能夠)[^。；]{0,8}(再行告訴|重新告訴|再次告訴|再告訴)/.test(sent))
+        legal('法律錯誤：撤回告訴之人，不得再行告訴（刑事訴訟法第238條）',sent,'改為撤回後不得再行告訴','刑事訴訟法','238','撤回後再行告訴禁止');
+    }
     // Presumption of innocence.
     if(!negated&&/(報警|提出刑事告訴|提出告訴|提告|被起訴|遭到起訴|被檢察官起訴|檢察官起訴|檢方起訴|起訴後|成為被告|被列為被告|列為被告)[^。；]{0,16}?(自動|立即|馬上|就|即|一定|當然|確定|直接)?[^。；]{0,6}?(有罪|成立犯罪|構成犯罪|是罪犯|犯罪成立)/.test(sent))
-      add('must-fix','法律錯誤：提出告訴或起訴不代表有罪，有罪判決確定前推定無罪（刑事訴訟法第154條）',sent,'改為須經法院審理判決確定，判決前推定無罪');
-    // Physical-store 7-day return: CPA art.19 is distance/off-premises sales.
+      legal('法律錯誤：提出告訴或起訴不代表有罪，有罪判決確定前推定無罪（刑事訴訟法第154條）',sent,'改為須經法院審理判決確定，判決前推定無罪','刑事訴訟法','154','無罪推定');
+
+    // ---- Consumer Protection Act art.19 ----
     if(/(實體店|實體門市|店面|門市|現場購買|到店購買)/.test(sent)&&/(七日|七天|7日|7天)/.test(sent)&&/(退貨|解約|解除契約|退款)/.test(sent)
        &&!negated&&!/(並非一律|並未一律|非一律|不一律|不當然|不適用|未必|不一定|沒有|不得主張|自願|店家政策|業者承諾|優於|另有約定|通訊交易|訪問交易)/.test(sent))
-      add('must-fix','法律錯誤：七日解除權原則適用通訊或訪問交易，實體店購買不當然適用（消費者保護法第19條）',sent,'區分通訊／訪問交易與實體店購買，並註明法定例外與店家自願政策');
+      legal('法律錯誤：七日解除權原則適用通訊或訪問交易，實體店購買不當然適用（消費者保護法第19條）',sent,'區分通訊／訪問交易與實體店購買，並註明法定例外與店家自願政策','消費者保護法','19','七日解除權交易類型');
+    if(/(通訊交易|訪問交易|網購|網路購物|線上購買)/.test(sent)&&/(七日|七天|7日|7天|解除|退貨)/.test(sent)){
+      if(/(所有|全部|任何|一律)[^。；]{0,14}(商品|交易|東西)?[^。；]{0,18}(都可|都可以|皆可|一律可|無條件)[^。；]{0,12}(退貨|解除|解約)/.test(sent)
+         ||/(沒有例外|無例外|不存在例外|不論例外|不管例外)/.test(sent)
+         ||/(客製化|客製|訂製|易腐|生鮮|已拆封[^。；]{0,8}(影音|軟體|數位)|報紙|期刊|雜誌)[^。；]{0,20}(一定|也可以|都可|一律|無條件)[^。；]{0,14}(七日|七天|7日|7天)?[^。；]{0,8}(退貨|解除|解約)/.test(sent))
+        legal('法律錯誤：通訊交易七日解除權有行政院所定合理例外情事，不是所有商品一律無條件退貨（消費者保護法第19條）',sent,'註明合理例外情事與例外準則','消費者保護法','19','七日解除權合理例外');
+      const dm=sent.match(new RegExp(`(?:收受商品|接受服務|收到商品|收貨|到貨)[^。；]{0,12}?(?:後)?\\s*(${NUM})\\s*(日|天)內[^。；]{0,14}(解除|退貨|解約)`));
+      if(dm&&num(dm[1])!==7&&!/(店家|業者|自願|優於|政策|承諾|約定)/.test(sent))
+        legal(`法律錯誤：通訊或訪問交易法定解除期間為收受商品或接受服務後7日內，不是${dm[1]}${dm[2]}（消費者保護法第19條）`,sent,'改為7日內；店家自願優於法定者另註明','消費者保護法','19','七日解除期間');
+      if(/(自下單|從下單|訂購日|下單日|付款日|簽約日)[^。；]{0,10}(起算|開始計算)[^。；]{0,14}(七日|七天|7日|7天|解除期間)/.test(sent))
+        legal('法律錯誤：七日期間自收受商品或接受服務後起算，不是自下單、付款或簽約日起算（消費者保護法第19條）',sent,'改為收受商品或接受服務後7日內','消費者保護法','19','七日期間起算');
+      if(/(未提供|未告知|沒有告知|未給)[^。；]{0,18}(解除契約|解除權|相關資訊|資訊)[^。；]{0,28}(仍自|照樣自|一樣自|自收受|自收貨|自到貨)[^。；]{0,12}(起算|計算)/.test(sent))
+        legal('法律錯誤：企業經營者未提供解除契約相關資訊者，七日期間自提供之次日起算（消費者保護法第19條）',sent,'改為自提供資訊之次日起算','消費者保護法','19','未提供資訊期間起算');
+      if(/(未提供|未告知|沒有告知)[^。；]{0,18}(資訊|解除權)[^。；]{0,24}(四個月|4個月|半年|一年|無期限|永遠|隨時)[^。；]{0,14}(仍可|還可|可以|得|解除|退貨)/.test(sent)
+         &&!/(消滅|不得|不能|不可|逾四個月)/.test(sent))
+        legal('法律錯誤：未提供解除資訊時七日期間自提供次日起算，但自原七日期間起算逾4個月者解除權消滅（消費者保護法第19條）',sent,'補上逾4個月解除權消滅','消費者保護法','19','解除權消滅期間');
+      if(/(解除契約|退貨|解約)[^。；]{0,16}(必須說明理由|須說明理由|需要說明理由|應說明理由|必須負擔|須負擔|需要負擔|應負擔)[^。；]{0,10}(理由|費用|對價|運費)?/.test(sent)
+         &&!/(無須|無需|不必|不須|不用)/.test(sent))
+        legal('法律錯誤：通訊或訪問交易消費者於七日內解除契約，無須說明理由及負擔任何費用或對價（消費者保護法第19條）',sent,'改為無須說明理由及負擔費用或對價','消費者保護法','19','解除無須理由與費用');
+      if(/(約定|契約)[^。；]{0,16}(排除|拋棄|放棄|不得行使)[^。；]{0,12}(七日|七天|7日|解除權)[^。；]{0,12}(有效|合法|可以)/.test(sent))
+        legal('法律錯誤：通訊或訪問交易違反消費者保護法第19條之約定無效（消費者保護法第19條）',sent,'改為排除七日解除權之約定無效','消費者保護法','19','違反規定約定無效');
+    }
     // Inherited debt limited to estate.
     if(/(繼承人|繼承)[^。；]{0,20}(自己|個人|全部)財產[^。；]{0,14}(清償|償還|負責)[^。；]{0,10}(全部|所有)?債務/.test(sent)&&!negated)
-      add('must-fix','法律錯誤：繼承人原則以因繼承所得遺產為限清償債務（民法第1148條）',sent,'改為以所得遺產為限，並註明例外情形須查條文');
+      legal('法律錯誤：繼承人原則以因繼承所得遺產為限清償債務（民法第1148條）',sent,'改為以所得遺產為限，並註明例外情形須查條文','民法','1148','繼承債務清償範圍');
   }
 }
 
 // Legal reasoning pipeline (IRAC / 涵攝): facts -> issues -> rules -> elements
 // -> exceptions -> evidence -> application -> conclusion. A located statute is
 // a candidate rule, not adjudication; unverified elements block a firm conclusion.
-function buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verification,status){
+function buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verification,status,claims=[]){
   const ss=sentences(content);
   const legalWords=/(法|條|依法|合法|違法|不得|必須|應|可以|有權|義務|權利|有罪|無罪|賠償|解約|退貨|工資|工時|成年|未成年|行為能力|結婚|婚姻|證人|登記|契約|繼承|告訴|起訴)/;
   const facts=ss.filter(x=>!legalWords.test(x)).slice(0,20);
   const assertions=ss.filter(x=>legalWords.test(x)).slice(0,20);
   const issueMap=[
+    [/結婚|婚姻|婚宴|婚禮|宴客/,'婚姻成立要件：書面、二人以上證人簽名與戶政登記是否齊備？'],
     [/成年|成人|行為能力/,'當事人是否具備成年／行為能力要件？'],
+    [/出勤紀錄|出勤記錄|打卡紀錄/,'出勤紀錄置備、保存期間、記載精確度與副本提供義務為何？'],
+    [/補休/,'補休是否依勞工意願並經雇主同意，期限與未補休工資如何處理？'],
+    [/特休|特別休假/,'特別休假年資級距、排定方式與未休工資為何？'],
+    [/告訴乃論|知悉犯人|撤回告訴|辯論終結/,'告訴期間起算、撤回期限與撤回後效力為何？'],
     [/工時|加班|上班時間/,'工時是否符合法定正常工時與延長工時要件？'],
     [/預扣|扣薪|工資|薪資/,'雇主扣減工資是否有合法依據，是否違反預扣禁止？'],
     [/退貨|解約|解除契約|七日|七天/,'交易類型是否使消費者取得法定解除權，有無例外？'],
@@ -372,21 +584,66 @@ function buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verif
     [/詐欺|竊盜|傷害|侵權|賠償/,'行為是否填滿構成要件，責任與賠償範圍為何？']];
   const issues=issueMap.filter(([re])=>re.test(content)).map(([,q])=>q);
   if(!issues.length&&(preset==='legal'||citations.length||relevantLaws.length))issues.push('原文主張的法律效果，其適用法條、要件與例外為何？');
+  // Topic-first core rules, in issue order. Generic keyword candidates
+  // (e.g. Civil Code art.758 real-estate registration in a marriage text)
+  // must not displace the governing article.
+  const coreRules=[
+    [/結婚|婚姻|婚宴|婚禮|宴客/,'民法','982'],
+    [/行為能力/,'民法','13'],
+    [/成年|成人|未成年/,'民法','12'],
+    [/出勤紀錄|出勤記錄|打卡紀錄/,'勞動基準法','30'],
+    [/補休/,'勞動基準法','32-1'],
+    [/特休|特別休假/,'勞動基準法','38'],
+    [/延長工時|加班|合計[^。；]{0,10}工時|總工時/,'勞動基準法','32'],
+    [/正常工時|正常工作時間|上班時間|工時/,'勞動基準法','30'],
+    [/預扣|扣薪|預先扣/,'勞動基準法','26'],
+    [/告訴乃論|知悉犯人/,'刑事訴訟法','237'],
+    [/撤回告訴|辯論終結/,'刑事訴訟法','238'],
+    [/告訴|起訴|有罪|無罪/,'刑事訴訟法','154'],
+    [/通訊交易|訪問交易|退貨|七日|七天/,'消費者保護法','19'],
+    [/繼承|遺產/,'民法','1148']];
   const ruleKeys=new Set(); const rules=[];
-  for(const c of citations){const k=c.law+c.article; if(ruleKeys.has(k))continue; ruleKeys.add(k);
-    rules.push({law:c.law,article:c.article,title:c.title||'未收錄，須查官方原文',summary:c.summary||'',officialUrl:c.officialUrl,source:'原文引用',adjudicated:false});}
-  for(const l of relevantLaws){const k=l.law+l.article; if(ruleKeys.has(k)||rules.length>=8)continue; ruleKeys.add(k);
-    rules.push({law:l.law,article:l.article,title:l.title,summary:l.summary||'',officialUrl:l.officialUrl,source:'關鍵字候選',adjudicated:false});}
-
-  const coreRules=[[/結婚|婚姻|婚宴|證人/,'民法','982'],[/行為能力/,'民法','13'],[/成年|成人|未成年/,'民法','12'],[/工時|加班|上班時間/,'勞動基準法','30'],[/預扣|扣薪|預先扣/,'勞動基準法','26'],[/告訴|起訴|有罪|無罪/,'刑事訴訟法','154'],[/退貨|七日|七天/,'消費者保護法','19'],[/繼承|遺產/,'民法','1148']];
-  for(const [re,law,article] of coreRules){if(!re.test(content))continue;const k=law+article;if(ruleKeys.has(k))continue;const hit=LAW_DATA.laws.find(x=>x.law===law&&String(x.article)===article);if(hit){ruleKeys.add(k);rules.unshift({law,article,title:hit.title,summary:hit.summary||'',officialUrl:officialLawUrl(hit.pcode,article),source:'爭點核心法條',adjudicated:false});}}
+  const pushRule=(law,article,title,summary,officialUrl,source)=>{
+    const k=law+String(article); if(ruleKeys.has(k))return; ruleKeys.add(k);
+    rules.push({law,article:String(article),title,summary:summary||'',officialUrl,source,adjudicated:false});
+  };
+  for(const [re,law,article] of coreRules){
+    if(!re.test(content))continue;
+    const hit=LAW_DATA.laws.find(x=>x.law===law&&String(x.article)===article);
+    if(hit)pushRule(law,article,hit.title,hit.summary,officialLawUrl(hit.pcode,article),'爭點核心法條');
+  }
+  for(const c of citations)
+    pushRule(c.law,c.article,c.title||'未收錄，須查官方原文',c.summary||'',c.officialUrl,'原文引用');
+  const marriageContext=/(結婚|婚姻|婚宴|婚禮|宴客|夫妻)/.test(content);
+  const realEstateContext=/(不動產|房地產|土地|房屋買賣|房產|抵押權|地上權)/.test(content);
+  for(const l of relevantLaws){
+    if(rules.length>=10)break;
+    if(marriageContext&&!realEstateContext&&l.law==='民法'&&String(l.article)==='758')continue;
+    if(l.law==='勞動基準法'&&String(l.article)==='83'&&!/勞資會議/.test(content))continue;
+    pushRule(l.law,l.article,l.title,l.summary,l.officialUrl,'關鍵字候選');
+  }
   const must=findings.filter(f=>f.level==='must-fix');
+  // Precise binding only: claimId -> exact law+article -> element.
+  // A finding under one article never marks sibling articles contradicted.
+  const findingRefs=f=>{
+    if(Array.isArray(f.articles)&&f.articles.length)
+      return f.articles.map(r=>({law:r.law,article:String(r.article)}));
+    if(f.law&&f.article)return [{law:f.law,article:String(f.article)}];
+    return [...String(f.issue).matchAll(/(民法|勞動基準法|刑事訴訟法|消費者保護法|刑法|租賃住宅市場發展及管理條例|性別平等工作法|就業服務法|個人資料保護法|食品安全衛生管理法|跟蹤騷擾防制法|涉外民事法律適用法)第([0-9]+(?:-[0-9]+)?)條/g)]
+      .map(m=>({law:m[1],article:m[2]}));
+  };
   const elements=rules.map(r=>{
     const clauses=String(r.summary).split(/[；;。]/).map(x=>x.trim()).filter(x=>x.length>=4);
-    const hit=must.some(f=>f.issue.includes(r.law)||f.issue.includes('第'+r.article+'條'));
-    return {rule:r.law+'第'+r.article+'條',elements:clauses.length?clauses:['須讀官方原文拆解主體、行為、條件、期間、效果'],
-      status:hit?'contradicted_by_draft':'not_adjudicated',
-      note:hit?'原文主張與此規則矛盾（見 must-fix）':'僅找到候選條文，未逐要件核對事實，不得視為支持原文'};
+    const hits=must.filter(f=>findingRefs(f).some(ref=>ref.law===r.law&&ref.article===String(r.article)));
+    if(hits.length)r.adjudicated=true;
+    return {rule:r.law+'第'+r.article+'條',law:r.law,article:String(r.article),
+      elements:clauses.length?clauses:['須讀官方原文拆解主體、行為、條件、期間、效果'],
+      status:hits.length?'contradicted_by_draft':'not_adjudicated',
+      claimIds:[...new Set(hits.flatMap(f=>f.claimIds||[]))],
+      findingIds:hits.map(f=>f.id),
+      bindings:hits.map(f=>({claimIds:f.claimIds||[],findingId:f.id,law:r.law,article:String(r.article),
+        element:f.element||f.issue,evidence:f.quote})),
+      note:hits.length?'僅此條文之特定要件與原文主張矛盾（見綁定 finding）':'僅找到候選條文，未逐要件核對事實，不得視為支持原文'};
   });
   const exceptionMarkers=ss.filter(x=>/(除.{0,12}外|但書|例外|不適用|另有約定|自願|優於|經同意|經核准)/.test(x));
   const ruleExceptions=rules.flatMap(r=>String(r.summary).split(/[；;。]/).filter(x=>/(除|但|例外|不適用|另有|經同意|經核准)/.test(x)).map(x=>r.law+'第'+r.article+'條：'+x.trim()));
@@ -396,7 +653,7 @@ function buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verif
   const missing=[];
   if(!facts.length)missing.push('缺可核對的具體事實（主體、時間、地點、行為、金額／期間）');
   if(!rules.length&&(preset==='legal'||assertions.length))missing.push('未找到可對應的候選法條，須先確定管轄、法規版本與爭點');
-  if(rules.length&&elements.every(e=>e.status==='not_adjudicated'))missing.push('要件尚未逐項涵攝：每個要件須對應支持／反對事實');
+  if(rules.length&&elements.some(e=>e.status==='not_adjudicated'))missing.push('仍有候選條文要件未逐項涵攝：每個要件須對應支持／反對事實');
   if(!exceptionMarkers.length&&!ruleExceptions.length&&assertions.length)missing.push('未檢查例外、但書、特別法與契約約定');
   if(unverified)missing.push(unverified+' 項主張未查證；找到候選來源不等於證據支持');
   const conclusion=status==='blocked'?'blocked：原文含與規則矛盾的主張，修正前不得作為法律建議'
@@ -428,7 +685,7 @@ const factCheck=true; // never release unverified, Chinese or English
 if(!content) throw new Error('content required');
 const started=Date.now();
 const findings=[]; let n=0;
-const add=(level,issue,quote,fix)=>findings.push({id:'F-'+String(++n).padStart(3,'0'),level,issue,quote:quote||'',fix:fix||''});
+const add=(level,issue,quote,fix,meta)=>findings.push({id:'F-'+String(++n).padStart(3,'0'),level,issue,quote:quote||'',fix:fix||'',...(meta||{})});
 for(const s of sentences(content)){
 const hits=ABSOLUTE.filter(w=>s.includes(w));
 if(hits.length) add('nice-to-have','絕對詞提示：'+hits.join('、')+'（本身不代表錯誤，須核對適用範圍）',s,'若有例外，改為有條件敘述並列適用範圍；若敘述正確可保留');
@@ -444,7 +701,8 @@ const re=new RegExp(trap.pattern,'g'); let m;
 while((m=re.exec(content))){
 const beforeRaw=content.slice(Math.max(0,m.index-24),m.index); const before=beforeRaw.split(/[。；]/).pop();
 const after=content.slice(m.index+m[0].length,m.index+m[0].length+16).split(/[。；]/)[0]; if(/(不得|禁止|不應|不可)$/.test(before.trimEnd())||/(不得|禁止|不應)/.test(before)||/(並非|並未|非一律|不一律|不是一律|不當然)/.test(before+m[0])||/^(是|屬)?(違法的|違法|不合法|不被允許)/.test(after.trim())) continue;
-add('must-fix',trap.issue+'（'+trap.law+'）',m[0],'依官方條文修正，附 law.moj.gov.tw 連結'); break;
+const trapRefs=[...trap.law.matchAll(/(民法|勞動基準法|刑事訴訟法|消費者保護法|刑法|租賃住宅市場發展及管理條例|性別平等工作法|就業服務法|個人資料保護法|食品安全衛生管理法|跟蹤騷擾防制法|涉外民事法律適用法)第([0-9]+(?:-[0-9]+)?)條/g)].map(x=>({law:x[1],article:x[2]}));
+add('must-fix',trap.issue+'（'+trap.law+'）',m[0],'依官方條文修正，附 law.moj.gov.tw 連結',trapRefs.length?{law:trapRefs[0].law,article:trapRefs[0].article,articles:trapRefs,element:trap.issue}:undefined); break;
 }
 }
 const citations=findLawCitations(content); const relevantLaws=findRelevantLaws(content,preset);
@@ -452,8 +710,8 @@ for(const c of citations){
 if(!c.known) add('nice-to-have',`法條引用未收錄：${c.law}第${c.article}條，須查官方原文`,c.law+'第'+c.article+'條',c.officialUrl);
 }
 // Known citation content mismatch heuristics
-if(/刑法第\s*320\s*條[^。；]{0,6}(是|為)詐欺/.test(content)) add('must-fix','刑法第320條是竊盜，不是詐欺；詐欺為第339條','刑法第320條','修正條號並附官方連結');
-if(/刑法第\s*339\s*條[^。；]{0,6}(是|為)竊盜/.test(content)) add('must-fix','刑法第339條是詐欺，不是竊盜；竊盜為第320條','刑法第339條','修正條號並附官方連結');
+if(/刑法第\s*320\s*條[^。；]{0,6}(是|為)詐欺/.test(content)) add('must-fix','刑法第320條是竊盜，不是詐欺；詐欺為第339條','刑法第320條','修正條號並附官方連結',{law:'刑法',article:'320',element:'竊盜罪條號'});
+if(/刑法第\s*339\s*條[^。；]{0,6}(是|為)竊盜/.test(content)) add('must-fix','刑法第339條是詐欺，不是竊盜；竊盜為第320條','刑法第339條','修正條號並附官方連結',{law:'刑法',article:'339',element:'詐欺罪條號'});
 if(/(醫療|藥|治療|法律|投資|稅)/.test(content)&&!/(僅供參考|不構成|請諮詢|向.*確認|專業)/.test(content))
 add('nice-to-have','高風險建議缺免責與確認提醒','','加註僅供參考，個案向主管機關或專業人士確認');
 
@@ -463,9 +721,28 @@ if(factCheck) verification=await verifyClaims(claims,preset,citations); for(cons
 const checkable=claims.filter(c=>c.checkable).length;
 const completed=verification.filter(v=>v.verdict!=='not_processed').length; const coverage=checkable?Math.min(100,Math.round(completed/checkable*100)):0;
 // Dedupe near-identical must-fix (rule + trap same article)
-for(let i=findings.length-1;i>=0;i--){if(findings[i].level!=='must-fix')continue;const a=findings[i].issue.replace(/^法律錯誤：/,'');for(let j=0;j<i;j++){if(findings[j].level!=='must-fix')continue;const b=findings[j].issue.replace(/^法律錯誤：/,'');const artA=(a.match(/第[0-9-]+條/)||[])[0],artB=(b.match(/第[0-9-]+條/)||[])[0];const grams=x=>new Set([...x].slice(0,-1).map((c,k)=>c+x[k+1]));const ga=grams(a),gb=grams(b);const sim=[...ga].filter(g=>gb.has(g)).length/Math.max(1,Math.min(ga.size,gb.size));if(a===b||a.includes(b)||b.includes(a)||(artA&&artA===artB&&sim>0.45)){findings.splice(i,1);break;}}}
+for(let i=findings.length-1;i>=0;i--){if(findings[i].level!=='must-fix')continue;const a=findings[i].issue.replace(/^法律錯誤：/,'');for(let j=0;j<i;j++){if(findings[j].level!=='must-fix')continue;const b=findings[j].issue.replace(/^法律錯誤：/,'');const refA=findings[i].law&&findings[i].article?findings[i].law+'第'+findings[i].article+'條':(a.match(/(?:民法|勞動基準法|刑事訴訟法|消費者保護法|刑法)第[0-9-]+條/)||[])[0],refB=findings[j].law&&findings[j].article?findings[j].law+'第'+findings[j].article+'條':(b.match(/(?:民法|勞動基準法|刑事訴訟法|消費者保護法|刑法)第[0-9-]+條/)||[])[0];const artA=refA,artB=refB;const grams=x=>new Set([...x].slice(0,-1).map((c,k)=>c+x[k+1]));const ga=grams(a),gb=grams(b);const sim=[...ga].filter(g=>gb.has(g)).length/Math.max(1,Math.min(ga.size,gb.size));if(a===b||(artA&&artA===artB&&sim>0.82&&!(findings[i].element&&findings[j].element&&findings[i].element!==findings[j].element))){findings.splice(i,1);break;}}}
 const must=findings.filter(f=>f.level==='must-fix');
 const nice=findings.filter(f=>f.level==='nice-to-have');
+// Bind every finding back to the exact claim(s) it came from.
+for(const f of findings){
+  const quote=String(f.quote||'');
+  const parts=quote.split('／').map(x=>x.trim()).filter(x=>x.length>=4);
+  f.claimIds=claims.filter(c=>quote&&(c.claim.includes(quote)||quote.includes(c.claim)
+    ||parts.some(part=>c.claim.includes(part)||part.includes(c.claim)))).map(c=>c.id);
+}
+// A claim contradicted by an exact rule/element finding is contradicted in
+// verification too; unrelated claims/articles are untouched.
+for(const v of verification){
+  const hits=must.filter(f=>(f.claimIds||[]).includes(v.claimId)
+    &&((f.law&&f.article)||String(f.quote||'')===v.claim||v.claim.includes(String(f.quote||''))));
+  if(hits.length){
+    v.verdict='contradicted'; v.support='contradicted';
+    v.findingIds=hits.map(f=>f.id);
+    v.bindings=hits.map(f=>({claimId:v.claimId,findingId:f.id,law:f.law||null,article:f.article||null,element:f.element||f.issue}));
+    v.note='規則要件判定與此主張矛盾：'+hits.map(f=>f.issue).join('；');
+  }
+}
 let score=Math.max(0,100-must.length*18-nice.length*3);
 let status='ready';
 if(must.length){status='blocked'; score=Math.min(Math.max(score,40),49);} // anchor: core error but salvageable 40-49
@@ -473,7 +750,7 @@ else if(factCheck&&coverage<60){status='insufficient_evidence'; score=Math.min(s
 else if(nice.length||coverage<90||verification.some(v=>v.verdict==='unverified')||checkable===0||verification.some(v=>v.support!=='supported')){status='pending'; score=Math.min(score,79);}
 const supportedRatio=verification.length?verification.filter(v=>v.support==='supported').length/verification.length:0;
 const confidence=verification.length?Math.min(59,Math.round(coverage*0.3+supportedRatio*70)):30;
-const legalAnalysis=buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verification,status);
+const legalAnalysis=buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verification,status,claims);
 const revision=[
 '請依下列審查意見修訂全文，保留正確部分，不得刪除必要內容。',
 ...must.map(f=>`${f.issue}｜原文：${f.quote}｜修正：${f.fix}`),
