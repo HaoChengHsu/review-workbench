@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.22';
+const VERSION='2026-12-22.23';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -458,9 +458,9 @@ function detectLegalContradictions(content,add){
         const capComplete=/(完全(?:民事)?行為能力|完全能力)/.test(clause);
         const capLimited=/限制(?:民事)?行為能力/.test(clause);
         const capNone=/(無(?:民事)?行為能力|沒有(?:民事)?行為能力|不具(?:民事)?行為能力|完全無(?:民事)?(?:行為)?能力|完全沒有(?:民事)?(?:行為)?能力|毫無(?:民事)?(?:行為)?能力|全無(?:民事)?(?:行為)?能力)/.test(clause)&&!capComplete&&!capLimited;
-        const negComplete=/(不具|沒有|無|不是|並非)[^。；]{0,4}完全(?:民事)?(?:行為)?能力/.test(clause);
-        const negLimited=/(不是|並非|沒有|無)限制(?:民事)?行為能力/.test(clause);
-        const negNone=/(不是|並非)無(?:民事)?行為能力/.test(clause);
+        const negComplete=/(不具|沒有|無|不是|並非|並未|非)[^。；]{0,6}完全(?:民事)?(?:行為)?能力/.test(clause);
+        const negLimited=/(不是|並非|並未|沒有|無|非)[^。；]{0,4}限制(?:民事)?行為能力/.test(clause);
+        const negNone=/(不是|並非|並未|非)[^。；]{0,6}(?:完全)?無(?:民事)?(?:行為)?能力/.test(clause);
         if(capComplete&&!negComplete&&!marriedGuard&&disjoint(18,Infinity))
           legal(hi<7?`法律錯誤：未滿7歲無行為能力，${prefix}${age}歲不具完全行為能力（民法第13條）`
                      :`法律錯誤：滿7歲以上未成年人僅有限制行為能力，${prefix}${age}歲不具完全行為能力（民法第13條）`,
@@ -612,13 +612,18 @@ function detectLegalContradictions(content,add){
     // ---- LSA art.32-1 compensatory leave ----
     if(/補休/.test(sent)){
       const workerChoice=/(依勞工意願|勞工意願|勞工選擇|勞工依意願)/.test(sent);
-      if(!workerChoice&&/(雇主|公司)[^。；]{0,14}(強制|命令|要求|指定|單方|自行決定|安排)[^。；]{0,10}補休/.test(sent)
-         ||/(只能|一律|必須|不得領|不能領|不必給|不用給|無須給)[^。；]{0,12}(補休|加班費)/.test(sent)&&/(雇主|公司|加班)/.test(sent)&&!/(依勞工意願|勞工選擇)/.test(sent))
+      if((!workerChoice&&clauses.some(cl=>/(雇主|公司)[^。；]{0,14}(強制|命令|要求|指定|單方|自行決定|安排)[^。；]{0,10}補休/.test(cl)
+            &&!/(不得|不能|不可|不應|禁止)[^。；]{0,8}(強制|命令|要求|指定|單方|自行決定|安排)/.test(cl)))
+         ||(clauses.some(cl=>/(只能|一律|必須|不得領|不能領|不必給|不用給|無須給)[^。；]{0,12}(補休|加班費)/.test(cl)
+            &&!/(不得|不能|不可|不應)[^。；]{0,8}(強制|命令|要求|指定)/.test(cl))
+            &&/(雇主|公司|加班)/.test(sent)&&!/(依勞工意願|勞工選擇)/.test(sent)))
         legal('法律錯誤：補休須依勞工意願選擇並經雇主同意，雇主不能強制以補休取代加班費（勞動基準法第32-1條）',sent,'改為勞工依意願選擇補休並經雇主同意；未補休時數應給工資','勞動基準法','32-1','補休意願與同意要件');
       if(/(勞工|員工)[^。；]{0,14}(自行決定|單方決定|直接決定)[^。；]{0,10}補休/.test(sent)&&/(雇主不得拒絕|公司不得拒絕|無須雇主同意|無需雇主同意|不必雇主同意|不須雇主同意)/.test(sent))
         legal('法律錯誤：補休須依勞工意願選擇並經雇主同意（勞動基準法第32-1條）',sent,'補上經雇主同意要件','勞動基準法','32-1','補休意願與同意要件');
-      if(/(期限屆期|期限屆滿|到期|契約終止|離職)[^。；]{0,20}(未補休|沒補休|未休)[^。；]{0,20}(不給工資|不用給工資|無須給工資|不發工資|失效|歸零|沒收|消滅|作廢)/.test(sent)
-         ||/(未補休|沒補休)[^。；]{0,16}(不給工資|不用給工資|失效|歸零|沒收|作廢)/.test(sent))
+      if(clauses.some(cl=>(((/(期限屆期|期限屆滿|到期|契約終止|離職)/.test(sent)||/(未補休|沒補休)/.test(sent))
+            &&/(未補休|沒補休|未休|沒收|歸零|失效|作廢|不給工資|不用給工資|無須給工資|不發工資)/.test(cl)
+            &&/(不給工資|不用給工資|無須給工資|不發工資|失效|歸零|沒收|消滅|作廢)/.test(cl)
+            &&!/(不得|不能|不可|不應|禁止)[^。；]{0,10}(沒收|歸零|失效|作廢|消滅|不給|扣)/.test(cl)))))
         legal('法律錯誤：補休期限屆期或契約終止未補休之時數，應依延長工時或休息日工作當日工資計算標準發給工資（勞動基準法第32-1條）',sent,'改為未補休時數應發給工資','勞動基準法','32-1','未補休時數工資給付');
       if(/(補休期限|期限)[^。；]{0,12}(雇主|公司)[^。；]{0,8}(單方|自行|任意)(決定|訂定|指定)/.test(sent))
         legal('法律錯誤：補休期限由勞雇雙方協商（勞動基準法第32-1條）',sent,'改為勞雇雙方協商補休期限','勞動基準法','32-1','補休期限協商');
@@ -657,8 +662,10 @@ function detectLegalContradictions(content,add){
           legal(`法律錯誤：${label}特別休假為${expected}日，不是${dv}日（勞動基準法第38條）`,sent,'依年資級距修正特別休假日數','勞動基準法','38','特別休假年資級距');
         break;
       }
-      if(/(年度終結|年底|契約終止|離職)[^。；]{0,20}(未休|沒休)[^。；]{0,20}(不給工資|不用給工資|無須給工資|不發工資|失效|歸零|沒收|作廢)/.test(sent)
-         ||/(未休特休|特休未休|未休之日數|未休日數)[^。；]{0,16}(不給工資|不用給工資|失效|歸零|沒收|作廢)/.test(sent))
+      if(clauses.some(cl=>(((/(年度終結|年底|契約終止|離職|未休特休|特休未休|未休之日數|未休日數|特休未休完|特休)/.test(sent))
+            &&/(未休|沒休|沒收|歸零|失效|作廢|不給工資|不用給工資|無須給工資|不發工資)/.test(cl)
+            &&/(不給工資|不用給工資|無須給工資|不發工資|失效|歸零|沒收|作廢)/.test(cl)
+            &&!/(不得|不能|不可|不應|禁止)[^。；]{0,10}(沒收|歸零|失效|作廢|不給|扣)/.test(cl)))))
         legal('法律錯誤：特別休假因年度終結或契約終止未休之日數，雇主應發給工資；遞延後仍未休亦同（勞動基準法第38條）',sent,'改為未休日數應發給工資','勞動基準法','38','未休特別休假工資給付');
       if(/(雇主|公司)[^。；]{0,14}(任意排定|單方排定|自行排定|強制排定|指定日期|命令休完|強制休完)[^。；]{0,10}(特休|特別休假)?/.test(sent)&&!/(協商|急迫需求)/.test(sent))
         legal('法律錯誤：特別休假期日由勞工排定，雇主僅得基於企業經營急迫需求或勞工個人因素協商調整（勞動基準法第38條）',sent,'改為勞工排定、雙方協商調整','勞動基準法','38','特別休假期日排定');
@@ -686,8 +693,9 @@ function detectLegalContradictions(content,add){
         legal('法律錯誤：得為告訴之人有數人，其一人遲誤期間者，其效力不及於他人（刑事訴訟法第237條）',sent,'改為遲誤效力不及於他人','刑事訴訟法','237','告訴期間遲誤效力');
     }
     if(/撤回/.test(sent)&&/告訴/.test(sent)){
-      if(/(第一審辯論終結後|辯論終結後|判決後|第二審|上訴後)[^。；]{0,16}(仍可|還可|可以|得|能夠)?[^。；]{0,6}撤回/.test(sent)
-         ||/撤回告訴[^。；]{0,20}(第一審辯論終結後|辯論終結後|判決後|第二審|上訴後)/.test(sent))
+      if(clauses.some(cl=>((/(第一審辯論終結後|辯論終結後|判決後|第二審|上訴後)[^。；]{0,16}(仍可|還可|可以|得|能夠)?[^。；]{0,6}撤回/.test(cl)
+            ||/撤回告訴[^。；]{0,20}(第一審辯論終結後|辯論終結後|判決後|第二審|上訴後)/.test(cl))
+            &&!/(不得|不能|不可|不應|禁止|不許)[^。；]{0,8}撤回/.test(cl))))
         legal('法律錯誤：告訴乃論之罪，告訴人僅得於第一審辯論終結前撤回告訴（刑事訴訟法第238條）',sent,'改為第一審辯論終結前得撤回','刑事訴訟法','238','撤回告訴期限');
       if(/(撤回告訴|撤回其告訴|撤告)[^。；]{0,20}(仍可|還可|可以|得|能夠|可)[^。；]{0,10}(再行告訴|重新告訴|再次告訴|再告訴|再次提告|重新提告|再提告|提告)/.test(sent)&&!/(不得|不能|不可|不應)[^。；]{0,8}(再行告訴|再次提告|重新提告|再提告)/.test(sent))
         legal('法律錯誤：撤回告訴之人，不得再行告訴（刑事訴訟法第238條）',sent,'改為撤回後不得再行告訴','刑事訴訟法','238','撤回後再行告訴禁止');
@@ -730,14 +738,15 @@ function detectLegalContradictions(content,add){
     // whole-content context, with polarity guards for correct negations
     // (不能不告知就拒絕 / 並非不須告知即可拒絕 / …是錯誤的).
     const refuseNoNotice=
-      /(不須|不必|無須|無需|不需|不用|毋須|未經|未|沒有|沒|不)[^。；]{0,6}告知[^。；]{0,24}(拒絕|排除|不適用)[^。；]{0,16}(解除|退貨|解約|七日|七天|權)/.test(sent)
+      /(不須|不必|無須|無需|不需|不用|毋須|未經|未|沒有|沒|不)[^。；]{0,6}告知[^。；]{0,24}(拒絕|一律排除|即可排除|就能排除|可以排除|(?<!不)得排除|不適用)[^。；]{0,16}(解除|退貨|解約|七日|七天|權)/.test(sent)
       ||/(拒絕|排除)[^。；]{0,16}(解除|退貨|解約)[^。；]{0,16}(不須|不必|無須|無需|不需|不用|毋須)[^。；]{0,6}告知/.test(sent)
       ||/告知[^。；]{0,8}(不是|並非|非)(必要|要件|前提)[^。；]{0,20}(拒絕|排除)[^。；]{0,16}(解除|退貨|解約)/.test(sent);
     const refuseNoNoticeGuard=
       /(並非|不是|並未)[^。；]{0,12}(不須|不必|無須|無需|不需|不用|毋須)[^。；]{0,6}告知/.test(sent)
       ||/(不能|不得|不可|不應|無法)[^。；]{0,12}(不告知|未告知|沒有告知|沒告知)[^。；]{0,16}(拒絕|排除)/.test(sent)
       ||/(未告知|沒有告知|沒告知|不告知)[^。；]{0,10}(不得|不能|不可|不應|無法)[^。；]{0,10}(拒絕|排除)/.test(sent)
-      ||/(拒絕|排除)[^。；]{0,20}(是錯誤|錯誤的|不合法|違法|不成立|無效)/.test(sent);
+      ||/(拒絕|排除)[^。；]{0,20}(是錯誤|錯誤的|不合法|違法|不成立|無效)/.test(sent)
+      ||(/(仍享有|仍可主張|仍可|也可以|仍適用|還享有)[^。；]{0,16}(七日|七天|7日|7天|解除|退貨)/.test(sent)&&!/拒絕/.test(sent));
     if(refuseNoNotice&&!refuseNoNoticeGuard
        &&(/(客製|訂製|合理例外|通訊交易|訪問交易|網購|網路購物|七日|七天|解除權)/.test(content)||/一律/.test(sent)))
       legal('法律錯誤：合理例外須經企業經營者告知消費者將排除解除權，未告知不得僅因客製化等類別一律拒絕解除契約；店家不須告知即可拒絕之結論不成立（消費者保護法第19條、通訊交易解除權合理例外情事適用準則第2條）',sent,'改為未告知時消費者仍可主張七日解除權，店家不得一律拒絕解除契約','消費者保護法','19','合理例外完整條件（類別＋告知）');
@@ -756,8 +765,17 @@ function detectLegalContradictions(content,add){
 
     // ---- Deadline direction: 內/前 is a latest limit, 後才 inverts it ----
     if(/(告訴乃論|知悉犯人|提出告訴)/.test(sent)
-       &&/((知悉犯人|知悉)[^。；]{0,16}?)?(六|6)\s*個月\s*(後|以後|之後)\s*(才|始|方)?\s*(可以|能夠|能|可|得)?\s*(提出告訴|告訴|提告)/.test(sent))
+       &&clauses.some(cl=>/((知悉犯人|知悉)[^。；]{0,16}?)?(六|6)\s*個月\s*(後|以後|之後)\s*(才|始|方)?\s*(可以|能夠|能|可|得)?\s*(提出告訴|告訴|提告)/.test(cl)
+            &&!/(不是|並非|並未|非)[^。；]{0,10}(六|6)\s*個月\s*(後|以後|之後)/.test(cl)))
       legal('法律錯誤：告訴乃論之罪應自知悉犯人時起於6個月內告訴，不是6個月後才能告訴（刑事訴訟法第237條）',sent,'改為知悉犯人時起6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
+    if(/(告訴乃論|知悉犯人|提出告訴|告訴期間)/.test(content)
+       &&clauses.some(cl=>{
+          const dm=cl.match(new RegExp(`(?:滿|經過|已過|過了|逾)?\s*(${NUM})\s*(個月|月|年)[^。；]{0,16}(仍在期限內|還在期限內|仍在告訴期間|未逾期限|沒有逾|仍可告訴|還可告訴|仍可提出告訴|還可以告訴)`));
+          if(!dm)return false;
+          const months=dm[2]==='年'?num(dm[1])*12:num(dm[1]);
+          return months!=null&&months>6&&!/(不是|並非|並未)[^。；]{0,12}(仍在|還在|仍可)/.test(cl);
+        }))
+      legal('法律錯誤：告訴乃論之罪應自知悉犯人時起於6個月內告訴，超過6個月即逾告訴期間（刑事訴訟法第237條）',sent,'改為知悉犯人時起6個月內提出告訴','刑事訴訟法','237','告訴期間');
     if(/(告訴期間|六個月|6個月)[^。；]{0,16}(屆滿前|期滿前|到期前)[^。；]{0,10}(不得|不能|不可|不許)[^。；]{0,8}告訴/.test(sent))
       legal('法律錯誤：告訴期間是知悉犯人起6個月內之最遲期限，期間內即可告訴（刑事訴訟法第237條）',sent,'改為6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
     if(/(通訊交易|訪問交易|網購|收受商品|接受服務|收到商品|消費者)/.test(sent)
@@ -954,7 +972,14 @@ function buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verif
     if(l.law==='勞動事件法'&&!/(訴訟|法院|起訴|調解)/.test(content))continue;
     pushRule(l.law,l.article,l.title,l.summary,l.officialUrl,'關鍵字候選');
   }
-  const must=findings.filter(f=>f.level==='must-fix');
+  // Same law/article/element from segment + full-sentence passes is one
+// finding; keep the longest quote so claim binding stays complete.
+for(let i=findings.length-1;i>=0;i--){const f=findings[i];if(f.level!=='must-fix'||!f.law||!f.article||!f.element)continue;
+  const dup=findings.findIndex((g,j)=>j!==i&&g.level==='must-fix'&&g.law===f.law&&String(g.article)===String(f.article)&&g.element===f.element);
+  if(dup>=0){const g=findings[dup];
+    if(String(f.quote||'').length>String(g.quote||'').length){g.quote=f.quote;}
+    findings.splice(i,1);}}
+const must=findings.filter(f=>f.level==='must-fix');
   // Precise binding only: claimId -> exact law+article -> element.
   // A finding under one article never marks sibling articles contradicted.
   const findingRefs=f=>{
