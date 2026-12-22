@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.5';
+const VERSION='2026-12-22.6';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -282,6 +282,43 @@ function detectContradictions(content,add){
 }
 
 
+function detectLegalContradictions(content,add){
+  const ss=sentences(content);
+  const num=x=>/^\d+$/.test(x)?parseInt(x,10):cnToNum(x);
+  for(const sent of ss){
+    const negated=/(不是|並非|不代表|不當然|不一定|不得|禁止|不可|不能|不應|沒有|未必|推定無罪|無罪推定)/.test(sent);
+    // Adult age: Taiwan Civil Code art.12, 18. Skip foreign/historical/other-age contexts.
+    if(/(成年|成人)/.test(sent)&&!/(外國|日本|韓國|美國|英國|舊法|修法前|2023年以前|結婚年齡|投票年齡|飲酒年齡|駕駛年齡|刑事責任年齡)/.test(sent)){
+      const m=sent.match(/(?:滿|年滿|達到|到|是|為|須|要)?\s*([0-9]{1,2}|[一二三四五六七八九十]{1,4})\s*歲[^。；]{0,10}(?:才)?(?:成年|成人)|(?:成年|成人)[^。；]{0,10}([0-9]{1,2}|[一二三四五六七八九十]{1,4})\s*歲/);
+      const v=m?num(m[1]||m[2]):null;
+      if(v!=null&&v!==18&&!negated)add('must-fix',`法律錯誤：台灣滿18歲為成年，不是${v}歲（民法第12條）`,sent,'改為滿18歲成年，並附官方條文連結');
+    }
+    // Normal working hours: LSA art.30, 8/day 40/week. Skip flexible-hours schemes.
+    if(/(正常工時|每日工時|每天工時|一日工時|每週工時|每星期工時|一週工時)/.test(sent)&&!/(變形工時|彈性工時|四週|八週|二週)/.test(sent)){
+      const d=sent.match(/(?:每日|每天|一日|正常工時)[^。；]{0,16}?([0-9]{1,2}|[一二三四五六七八九十]{1,4})\s*(?:個)?小時/);
+      const w=sent.match(/(?:每週|每星期|一週|正常工時)[^。；]{0,20}?([0-9]{1,3}|[一二三四五六七八九十百]{1,6})\s*(?:個)?小時/);
+      const dv=d?num(d[1]):null, wv=w?num(w[1]):null;
+      // A single "正常工時X小時" with X>12 is weekly; X<=12 daily.
+      if(dv!=null&&dv!==8&&dv<=12&&!negated)add('must-fix',`法律錯誤：正常工時每日不得超過8小時，不是${dv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
+      else if(wv!=null&&wv!==40&&wv>12&&!negated)add('must-fix',`法律錯誤：正常工時每週不得超過40小時，不是${wv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
+    }
+    // Withholding wages: LSA art.26 prohibits advance deduction as penalty/compensation.
+    if(/(預扣|先扣|事先扣除|預先扣除)[^。；]{0,8}(工資|薪資|薪水)/.test(sent)&&!/(不得|禁止|不可|不能|不應|違法)/.test(sent)
+       &&/(雇主|公司|可以|得|合法|有權|作為|當作|違約金|賠償|保證金|罰款|扣款)/.test(sent))
+      add('must-fix','法律錯誤：雇主不得預扣勞工工資作為違約金或賠償費用（勞動基準法第26條）',sent,'刪除預扣工資敘述；損害賠償應另循合法途徑');
+    // Presumption of innocence.
+    if(!negated&&/(提出刑事告訴|提告|被起訴|遭到起訴|被檢察官起訴|成為被告|被列為被告)[^。；]{0,16}(立即|馬上|就|即|一定|當然|確定)?[^。；]{0,6}(有罪|成立犯罪|是罪犯)/.test(sent))
+      add('must-fix','法律錯誤：提出告訴或起訴不代表有罪，判決確定前推定無罪（刑事訴訟法第154條）',sent,'改為須經法院審理判決確定，判決前推定無罪');
+    // Physical-store 7-day return: CPA art.19 is distance/off-premises sales.
+    if(/(實體店|實體門市|店面|門市|現場購買|到店購買)/.test(sent)&&/(七日|七天|7日|7天)/.test(sent)&&/(退貨|解約|解除契約|退款)/.test(sent)
+       &&!/(不當然|不適用|未必|不一定|沒有|不得主張|自願|店家政策|業者承諾|優於|另有約定|通訊交易|訪問交易)/.test(sent))
+      add('must-fix','法律錯誤：七日解除權原則適用通訊或訪問交易，實體店購買不當然適用（消費者保護法第19條）',sent,'區分通訊／訪問交易與實體店購買，並註明法定例外與店家自願政策');
+    // Inherited debt limited to estate.
+    if(/(繼承人|繼承)[^。；]{0,20}(自己|個人|全部)財產[^。；]{0,14}(清償|償還|負責)[^。；]{0,10}(全部|所有)?債務/.test(sent)&&!negated)
+      add('must-fix','法律錯誤：繼承人原則以因繼承所得遺產為限清償債務（民法第1148條）',sent,'改為以所得遺產為限，並註明例外情形須查條文');
+  }
+}
+
 function extractPdfText(base64){
   const buf=Buffer.from(base64,'base64'); const raw=buf.toString('latin1'); let out=[];
   for(const m of raw.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)){
@@ -310,6 +347,7 @@ const walk=s.match(/走路\s*(\d+)\s*分鐘/);
 if(walk && Number(walk[1])<=5 && /(夜市|車站|機場|捷運)/.test(s)) add('must-fix','步行時間疑似過短，須查距離與路線',s,'查地圖距離與步行路線，改搭車或修正時間');
 }
 detectContradictions(content,add);
+detectLegalContradictions(content,add);
 for(const trap of LAW_DATA.traps){
 const re=new RegExp(trap.pattern,'g'); let m;
 while((m=re.exec(content))){
