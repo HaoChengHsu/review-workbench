@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.7';
+const VERSION='2026-12-22.8';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -319,6 +319,65 @@ function detectLegalContradictions(content,add){
   }
 }
 
+// Legal reasoning pipeline (IRAC / 涵攝): facts -> issues -> rules -> elements
+// -> exceptions -> evidence -> application -> conclusion. A located statute is
+// a candidate rule, not adjudication; unverified elements block a firm conclusion.
+function buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verification,status){
+  const ss=sentences(content);
+  const legalWords=/(法|條|依法|合法|違法|不得|必須|應|可以|有權|義務|權利|有罪|無罪|賠償|解約|退貨|工資|工時|成年|契約|繼承|告訴|起訴)/;
+  const facts=ss.filter(x=>!legalWords.test(x)).slice(0,20);
+  const assertions=ss.filter(x=>legalWords.test(x)).slice(0,20);
+  const issueMap=[
+    [/成年|成人|行為能力/,'當事人是否具備成年／行為能力要件？'],
+    [/工時|加班|上班時間/,'工時是否符合法定正常工時與延長工時要件？'],
+    [/預扣|扣薪|工資|薪資/,'雇主扣減工資是否有合法依據，是否違反預扣禁止？'],
+    [/退貨|解約|解除契約|七日|七天/,'交易類型是否使消費者取得法定解除權，有無例外？'],
+    [/告訴|起訴|有罪|無罪|犯罪/,'刑事程序階段是否足以支持有罪結論？'],
+    [/繼承|遺產|債務/,'繼承債務清償範圍與例外為何？'],
+    [/結婚|婚姻|離婚|夫妻/,'婚姻成立／效力要件與登記程序是否齊備？'],
+    [/租|押金|房東|房客/,'租賃權利義務、押金與終止要件為何？'],
+    [/契約|合約|違約/,'契約成立、履行、違約與救濟要件為何？'],
+    [/詐欺|竊盜|傷害|侵權|賠償/,'行為是否填滿構成要件，責任與賠償範圍為何？']];
+  const issues=issueMap.filter(([re])=>re.test(content)).map(([,q])=>q);
+  if(!issues.length&&(preset==='legal'||citations.length||relevantLaws.length))issues.push('原文主張的法律效果，其適用法條、要件與例外為何？');
+  const ruleKeys=new Set(); const rules=[];
+  for(const c of citations){const k=c.law+c.article; if(ruleKeys.has(k))continue; ruleKeys.add(k);
+    rules.push({law:c.law,article:c.article,title:c.title||'未收錄，須查官方原文',summary:c.summary||'',officialUrl:c.officialUrl,source:'原文引用',adjudicated:false});}
+  for(const l of relevantLaws){const k=l.law+l.article; if(ruleKeys.has(k)||rules.length>=8)continue; ruleKeys.add(k);
+    rules.push({law:l.law,article:l.article,title:l.title,summary:l.summary||'',officialUrl:l.officialUrl,source:'關鍵字候選',adjudicated:false});}
+
+  const coreRules=[[/成年|成人/,'民法','12'],[/工時|加班|上班時間/,'勞動基準法','30'],[/預扣|扣薪|預先扣/,'勞動基準法','26'],[/告訴|起訴|有罪|無罪/,'刑事訴訟法','154'],[/退貨|七日|七天/,'消費者保護法','19'],[/繼承|遺產/,'民法','1148']];
+  for(const [re,law,article] of coreRules){if(!re.test(content))continue;const k=law+article;if(ruleKeys.has(k))continue;const hit=LAW_DATA.laws.find(x=>x.law===law&&String(x.article)===article);if(hit){ruleKeys.add(k);rules.unshift({law,article,title:hit.title,summary:hit.summary||'',officialUrl:officialLawUrl(hit.pcode,article),source:'爭點核心法條',adjudicated:false});}}
+  const must=findings.filter(f=>f.level==='must-fix');
+  const elements=rules.map(r=>{
+    const clauses=String(r.summary).split(/[；;。]/).map(x=>x.trim()).filter(x=>x.length>=4);
+    const hit=must.some(f=>f.issue.includes(r.law)||f.issue.includes('第'+r.article+'條'));
+    return {rule:r.law+'第'+r.article+'條',elements:clauses.length?clauses:['須讀官方原文拆解主體、行為、條件、期間、效果'],
+      status:hit?'contradicted_by_draft':'not_adjudicated',
+      note:hit?'原文主張與此規則矛盾（見 must-fix）':'僅找到候選條文，未逐要件核對事實，不得視為支持原文'};
+  });
+  const exceptionMarkers=ss.filter(x=>/(除.{0,12}外|但書|例外|不適用|另有約定|自願|優於|經同意|經核准)/.test(x));
+  const ruleExceptions=rules.flatMap(r=>String(r.summary).split(/[；;。]/).filter(x=>/(除|但|例外|不適用|另有|經同意|經核准)/.test(x)).map(x=>r.law+'第'+r.article+'條：'+x.trim()));
+  const supported=verification.filter(v=>v.support==='supported').length;
+  const contradicted=verification.filter(v=>v.support==='contradicted').length;
+  const unverified=verification.filter(v=>v.support!=='supported'&&v.support!=='contradicted').length;
+  const missing=[];
+  if(!facts.length)missing.push('缺可核對的具體事實（主體、時間、地點、行為、金額／期間）');
+  if(!rules.length&&(preset==='legal'||assertions.length))missing.push('未找到可對應的候選法條，須先確定管轄、法規版本與爭點');
+  if(rules.length&&elements.every(e=>e.status==='not_adjudicated'))missing.push('要件尚未逐項涵攝：每個要件須對應支持／反對事實');
+  if(!exceptionMarkers.length&&!ruleExceptions.length&&assertions.length)missing.push('未檢查例外、但書、特別法與契約約定');
+  if(unverified)missing.push(unverified+' 項主張未查證；找到候選來源不等於證據支持');
+  const conclusion=status==='blocked'?'blocked：原文含與規則矛盾的主張，修正前不得作為法律建議'
+    :status==='ready'?'ready：僅表示本工具未發現矛盾且證據支持，個案仍須專業覆核'
+    :'pending：事實、要件、例外或證據未齊，不得下確定法律結論，須人工覆核';
+  return {method:'事實→爭點→法條（管轄／版本／位階）→要件拆解→例外→證據與舉證→涵攝→結論與不確定性',
+    facts,legalAssertions:assertions,issues,rules,elements,
+    exceptions:{inDraft:exceptionMarkers,inRules:ruleExceptions,checked:exceptionMarkers.length>0||ruleExceptions.length>0},
+    evidence:{supported,contradicted,unverified,note:'主張有利於己之事實原則須舉證；候選來源、法條收錄與關鍵字命中都不是支持證據'},
+    missingInfo:missing,conclusion,
+    nextSteps:['補齊主體、時間、行為、金額／期間等事實','讀官方條文現行版本並拆要件','逐要件標支持／反對／缺失事實','查例外、特別法、契約約定與程序期限','證據齊備後才下結論，並標不確定性']};
+}
+
 function extractPdfText(base64){
   const buf=Buffer.from(base64,'base64'); const raw=buf.toString('latin1'); let out=[];
   for(const m of raw.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)){
@@ -382,6 +441,7 @@ else if(factCheck&&coverage<60){status='insufficient_evidence'; score=Math.min(s
 else if(nice.length||coverage<90||verification.some(v=>v.verdict==='unverified')||checkable===0||verification.some(v=>v.support!=='supported')){status='pending'; score=Math.min(score,79);}
 const supportedRatio=verification.length?verification.filter(v=>v.support==='supported').length/verification.length:0;
 const confidence=verification.length?Math.min(59,Math.round(coverage*0.3+supportedRatio*70)):30;
+const legalAnalysis=buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verification,status);
 const revision=[
 '請依下列審查意見修訂全文，保留正確部分，不得刪除必要內容。',
 ...must.map(f=>`${f.issue}｜原文：${f.quote}｜修正：${f.fix}`),
@@ -390,7 +450,7 @@ const revision=[
 ].join('\n');
 return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.support!=='supported'&&v.support!=='contradicted').length,candidateClaims:verification.filter(v=>v.verdict==='official_candidate_found').length,notProcessedClaims:verification.filter(v=>v.verdict==='not_processed').length,coverageNote:'覆蓋率=實際完成查證/可查證主張，未處理不計入，不是正確率',completedVerification:verification.filter(v=>v.verdict!=='not_processed').length,confidence,preset,
 checkedAt:new Date().toISOString(),elapsedMs:Date.now()-started,
-mustFix:must,niceToHave:nice,citations,relevantLaws,lawLibrary:{total:LAW_DATA.laws.length,byLaw:Object.fromEntries([...new Set(LAW_DATA.laws.map(x=>x.law))].map(n=>[n,LAW_DATA.laws.filter(x=>x.law===n).length])),updated:LAW_DATA.updated},claims,verification,revisionInstruction:revision,
+mustFix:must,niceToHave:nice,citations,relevantLaws,legalAnalysis,lawLibrary:{total:LAW_DATA.laws.length,byLaw:Object.fromEntries([...new Set(LAW_DATA.laws.map(x=>x.law))].map(n=>[n,LAW_DATA.laws.filter(x=>x.law===n).length])),updated:LAW_DATA.updated},claims,verification,revisionInstruction:revision,
 disclaimer:'規則審查與公開搜尋查證，不用 AI 金鑰；官方來源仍須人工核對原文，法律醫療財務個案請諮詢專業人士。'};
 }
 
