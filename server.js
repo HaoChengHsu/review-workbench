@@ -296,7 +296,7 @@ function detectLegalContradictions(content,add){
     // Normal working hours: LSA art.30, 8/day 40/week. Skip flexible-hours schemes.
     if(/(正常工時|每日工時|每天工時|一日工時|每週工時|每星期工時|一週工時)/.test(sent)&&!/(變形工時|彈性工時|四週|八週|二週)/.test(sent)){
       const d=sent.match(/(?:每日|每天|一日|正常工時)[^。；]{0,16}?([0-9]{1,2}|[一二三四五六七八九十]{1,4})\s*(?:個)?小時/);
-      const w=sent.match(/(?:每週|每星期|一週|正常工時)[^。；]{0,20}?([0-9]{1,3}|[一二三四五六七八九十百]{1,6})\s*(?:個)?小時/);
+      const w=sent.match(/(?:每週|每星期|一週)[^。；]{0,20}?([0-9]{1,3}|[一二三四五六七八九十百]{1,6})\s*(?:個)?小時/)||sent.match(/正常工時\s*([0-9]{1,3}|[一二三四五六七八九十百]{1,6})\s*(?:個)?小時/);
       const dv=d?num(d[1]):null, wv=w?num(w[1]):null;
       // A single "正常工時X小時" with X>12 is weekly; X<=12 daily.
       if(dv!=null&&dv!==8&&dv<=12&&!negated)add('must-fix',`法律錯誤：正常工時每日不得超過8小時，不是${dv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
