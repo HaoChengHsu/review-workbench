@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.17';
+const VERSION='2026-12-22.18';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -717,7 +717,7 @@ function detectLegalContradictions(content,add){
 
     // ---- Deadline direction: 內/前 is a latest limit, 後才 inverts it ----
     if(/(告訴乃論|知悉犯人|提出告訴)/.test(sent)
-       &&/(知悉犯人|知悉)[^。；]{0,16}?(六|6)\s*個月\s*(後|以後|之後)\s*(才|始|方)?\s*(能|可|得|提出|告訴)/.test(sent))
+       &&/((知悉犯人|知悉)[^。；]{0,16}?)?(六|6)\s*個月\s*(後|以後|之後)\s*(才|始|方)?\s*(可以|能夠|能|可|得)?\s*(提出告訴|告訴|提告)/.test(sent))
       legal('法律錯誤：告訴乃論之罪應自知悉犯人時起於6個月內告訴，不是6個月後才能告訴（刑事訴訟法第237條）',sent,'改為知悉犯人時起6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
     if(/(告訴期間|六個月|6個月)[^。；]{0,16}(屆滿前|期滿前|到期前)[^。；]{0,10}(不得|不能|不可|不許)[^。；]{0,8}告訴/.test(sent))
       legal('法律錯誤：告訴期間是知悉犯人起6個月內之最遲期限，期間內即可告訴（刑事訴訟法第237條）',sent,'改為6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
