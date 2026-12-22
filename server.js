@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.18';
+const VERSION='2026-12-22.19';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -340,6 +340,19 @@ function detectContradictions(content,add){
     const MONEY='([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬]+)\\s*元';
     const mv=x=>/^[0-9]/.test(x)?parseFloat(x.replace(/,/g,'')):cnToNum(x);
     for(const sent of ss){
+      const AMT='([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬]+)\\s*元?';
+      const budRem=sent.match(new RegExp('預算\\s*'+AMT+'[^。；]{0,16}?(?:花了|花|支出|用了|用掉)\\s*'+AMT+'[^。；]{0,16}?(?:還剩|剩下|餘|剩)\\s*'+AMT));
+      if(budRem){const exp=mv(budRem[1])-mv(budRem[2]),stated=mv(budRem[3]);
+        if(exp!=null&&stated!=null&&Math.abs(exp-stated)>0.01)
+          add('must-fix',`計算錯誤：預算 ${mv(budRem[1])} 元減支出 ${mv(budRem[2])} 元應餘 ${exp} 元，不是 ${stated} 元`,sent,'重新計算預算餘額');}
+      const rentTerse=sent.match(new RegExp('租金\\s*(?:每月|月租)?\\s*'+AMT+'[^。；]{0,12}?([0-9]+|[一二兩三四五六七八九十]+)\\s*個?月[^。；]{0,12}?(?:合計|總共|總計|共|為|是)?\\s*'+AMT));
+      if(rentTerse){const exp=mv(rentTerse[1])*mv(rentTerse[2]),stated=mv(rentTerse[3]);
+        if(exp!=null&&stated!=null&&mv(rentTerse[1])>=100&&Math.abs(exp-stated)>0.01)
+          add('must-fix',`計算錯誤：租金 ${mv(rentTerse[1])} 元 × ${mv(rentTerse[2])} 個月應為 ${exp} 元，不是 ${stated} 元`,sent,'重新計算租金總額');}
+      const bal=sent.match(new RegExp('(?:總價|總額|應付|價金)?\\s*'+AMT+'[^。；]{0,10}?(?:已付|付了|付)\\s*'+AMT+'[^。；]{0,12}?(?:還要付|還需付|尚欠|還欠|還付|餘款)\\s*'+AMT));
+      if(bal&&/(總價|總額|應付|價金|付|萬)/.test(sent)){const exp=mv(bal[1])-mv(bal[2]),stated=mv(bal[3]);
+        if(exp!=null&&stated!=null&&mv(bal[1])>=100&&Math.abs(exp-stated)>0.01)
+          add('must-fix',`計算錯誤：總額 ${mv(bal[1])} 元已付 ${mv(bal[2])} 元應餘 ${exp} 元，不是 ${stated} 元`,sent,'重新計算未付餘額');}
       // monthly rent/amount x N months = stated total
       const mul=sent.match(new RegExp('(?:每月|月租|租金)[^。；]{0,16}?'+MONEY+'[^。；]{0,24}?(?:押金|住|租|共|連續)?\\s*([0-9]+|[一二兩三四五六七八九十]+)\\s*個月[^。；]{0,16}?(?:合計|總共|總計|共|為|是)\\s*'+MONEY));
       if(mul){const expect=mv(mul[1])*mv(mul[2]),stated=mv(mul[3]);
@@ -422,7 +435,8 @@ function detectLegalContradictions(content,add){
       if(tv!=null&&tv!==18)
         legal(`法律錯誤：台灣滿18歲為成年，不是${tv}歲（民法第12條）`,sent,'改為滿18歲成年，並附官方條文連結','民法','12','成年年齡');
       for(const clause of clauses){
-        const am=clause.match(new RegExp(`(未滿|不滿|小於|滿|年滿|達到)?\\s*(?<![0-9])(${NUM})(?![0-9])\\s*歲`));
+        const am=clause.match(new RegExp(`(未滿|不滿|小於|滿|年滿|達到)?\\s*(?<![0-9])(${NUM})(?![0-9])\\s*歲`))
+          ||(/(成年|行為能力)/.test(clause)?clause.match(new RegExp(`(未滿|不滿|滿|年滿|達到)\\s*(?<![0-9])(${NUM})(?![0-9])(?!\\s*歲)`)):null);
         if(!am)continue;
         const prefix=am[1]||'', age=num(am[2]);
         if(age==null)continue;
@@ -436,7 +450,7 @@ function detectLegalContradictions(content,add){
         const negAdult=/(非成年人|未成年人|不是成年人|尚未成年|還未成年|不算成年|不是成年|並非成年)/.test(clause)
           &&!/(不是|並非|並未)未成年/.test(clause);
         const posAdult=!negAdult&&!/(不是|並非|尚未|還未|未)成年/.test(clause)&&/(是成年人|已經成年|已成年|也成年|就算成年|算是成年|屬於成年人|為成年人|是成年|成年了)/.test(clause);
-        if(posAdult&&disjoint(18,Infinity)&&tv==null)
+        if(posAdult&&lo<18&&tv==null)
           legal(`法律錯誤：滿18歲才成年，${prefix}${age}歲尚未成年（民法第12條）`,sent,'改為未滿18歲為未成年人','民法','12','成年身分');
         if(negAdult&&subset(18,Infinity))
           legal(`法律錯誤：滿18歲為成年，${prefix}${age}歲不是未成年人（民法第12條）`,sent,'改為滿18歲成年','民法','12','成年身分');
@@ -725,7 +739,8 @@ function detectLegalContradictions(content,add){
        &&((/(收受商品|接受服務|收到商品|收貨|到貨|收受|收到)[^。；]{0,14}?(七|7)\s*(日|天)\s*(後|以後|之後)\s*(才|始|方)?\s*(能|可|得|解除|退貨|解約)/.test(sent))
        ||(/(七|7)\s*(日|天)\s*(後|以後|之後)\s*才\s*(能|可|得)[^。；]{0,8}?(解除|退貨|解約)/.test(sent))
        ||/(必須|須|需要|要)?\s*等\s*(七|7)\s*(日|天)\s*(過後|經過|後|以後|之後)[^。；]{0,8}?(才|始|方)?\s*(能|可|得)?[^。；]{0,6}?(解除|退貨|解約)/.test(sent)
-       ||/(七|7)\s*(日|天)\s*(過後|經過)[^。；]{0,8}?才(能|可|得)[^。；]{0,6}?(解除|退貨|解約)/.test(sent))&&!/(不必|不用|無須|無需|不須)等/.test(sent))
+       ||/(七|7)\s*(日|天)\s*(過後|經過)[^。；]{0,8}?才(能|可|得)[^。；]{0,6}?(解除|退貨|解約)/.test(sent))
+       ||/(過|經過)\s*(七|7)\s*(日|天)\s*才\s*(能|可|得|可以)?\s*(行使|解除|退貨|解約)/.test(sent)&&!/(不必|不用|無須|無需|不須)等/.test(sent))
       legal('法律錯誤：通訊或訪問交易消費者得於收受商品或接受服務後7日內解除契約，不是7日後才能解除（消費者保護法第19條）',sent,'改為7日內解除契約','消費者保護法','19','七日期間方向');
     if(/(通訊交易|訪問交易|網購)/.test(sent)
        &&/(七|7)\s*(日|天)內[^。；]{0,12}(不得|不能|不可|不許)[^。；]{0,8}(解除|退貨|解約)/.test(sent))
@@ -827,6 +842,7 @@ function positiveLegalSupport(claim){
     [()=>(/(客製化|客製|訂製)/.test(c)&&/(告知排除|事先告知|依法告知|已告知)/.test(c)&&/(並非一律|並未一律|不一律|非一律)[^。；]{0,14}(七日|七天|7日|7天)/.test(c)),'消費者保護法','19','合理例外完整條件（類別＋告知）'],
     [()=>(/(現有|既有|標準)[^。；]{0,16}(顏色|尺寸|規格|款式)/.test(c)&&/(七日|七天|7日|7天)/.test(c)&&/(享有|適用|可以|得)[^。；]{0,14}(解除|退貨|權)/.test(c)&&!/(不適用|不得|不能|排除)[^。；]{0,14}(七日|七天|7日|7天)/.test(c)),'消費者保護法','19','客製化要件（現有規格選擇非客製）'],
     [()=>/(未成年|限制行為能力|[0-9一二三四五六七八九十]+歲)/.test(c)&&/(撤回告訴|撤告)/.test(c)&&/(不須|不必|無須|無需|不需|不用)[^。；]{0,12}法定代理人[^。；]{0,8}(同意|允許)/.test(c),'刑事訴訟法','238','未成年人撤回告訴能力'],
+    [()=>/(客製化|客製|訂製)/.test(c)&&/(未事先告知|未告知|沒有告知|未經告知)/.test(c)&&/(不能|不得|不可)[^。；]{0,8}(僅|只|單)?(因|憑|以)[^。；]{0,16}排除/.test(c),'消費者保護法','19','合理例外完整條件（未告知不得僅因客製排除）'],
     [()=>/(未提供|未告知|沒有告知)/.test(c)&&/(資訊|解除權)/.test(c)&&/(提供之次日|提供次日|告知之次日|告知次日)/.test(c),'消費者保護法','19','未提供資訊期間起算'],
     [()=>/(解除契約|退貨)/.test(c)&&/(無須|無需|不必|不須)[^。；]{0,10}(說明理由|負擔)/.test(c),'消費者保護法','19','解除無須理由與費用'],
     [()=>/(實體店|實體門市|店面|門市)/.test(c)&&/(並非一律|並未一律|不當然|不適用|未必)/.test(c)&&/(七日|七天|7日|7天)/.test(c),'消費者保護法','19','七日解除權交易類型'],
