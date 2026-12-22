@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.27';
+const VERSION='2026-12-22.28';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -412,7 +412,20 @@ function detectLegalContradictions(content,add){
     // or denying a prohibition (不代表不得…) is itself the error.
     const segs=String(quote).split(/[，,；;]?\s*(?:因此|所以|然而|不過|可是|但是|(?<!不)但(?!書)|卻)\s*/).map(x=>x.trim()).filter(Boolean);
     const target=segs.length?segs[segs.length-1]:String(quote);
-    if(/(並不是|並非|不是必須|並不是必須|不代表|並不代表|不等於|並不等於)/.test(target)
+    // 「並不是只要客製就一定不能退貨」denies an overbroad conditional; it
+    // does not assert the denied outcome. A later independent firm clause
+    // can still be wrong, so only suppress when no such clause follows.
+    const deniedUniversalRe=/(並不是|不是|並非)(只要|凡是|凡|僅因|只因|單因|光憑|僅憑|只憑)[^。；]{0,36}(就|便)?(一定|當然|必然|一律)?(不能|不得|不可|無法|享有|適用|可以|得|能|必須)/;
+    const targetClauses=target.split(/[，,；;]/).map(x=>x.trim()).filter(Boolean);
+    const deniedIdx=targetClauses.findIndex(cl=>deniedUniversalRe.test(cl));
+    const independentError=deniedIdx>=0&&targetClauses.slice(deniedIdx+1).some(cl=>
+      !/(是否|須確認|需確認|仍須確認|取決於|視[^，；]{0,16}而定)/.test(cl)
+      &&(/(一定|當然|必然|一律)?(不能|不得|不可|無法)[^，；]{0,14}(主張|退貨|解除|解約|撤回|告訴|拒絕|排除|享有|適用)/.test(cl)
+        ||/(仍可|還可|可以|即可|就能|享有|適用)[^，；]{0,16}(無條件|退貨|解除|解約|七日|七天|權)/.test(cl)
+        ||/(必須|須|要)?等到第[八九十0-9]+(日|天)/.test(cl)
+        ||/(不是必須|並不是必須)[^，；]{0,10}(登記|書面|證人|告知)/.test(cl)));
+    if(deniedIdx>=0&&!independentError)return;
+    if(!independentError&&/(並不是|並非|不是必須|並不是必須|不代表|並不代表|不等於|並不等於)/.test(target)
        &&!/(不是必須|並不是必須)[^。；]{0,12}(登記|書面|證人|告知|通知|保存|給付|發給|同意|提出告訴|撤回)/.test(target)
        &&!/(不代表|並不代表|不等於|並不等於)[^。；]{0,12}(不得|不能|不可|無須|無需|不必|不須|不用)/.test(target)
        &&!/(並不是|並非)[^。；]{0,8}(不能|不得|不可|無法)/.test(target))return;
@@ -422,8 +435,23 @@ function detectLegalContradictions(content,add){
     if(segs.length>1&&segs[segs.length-1].length>=4)q=segs[segs.length-1].replace(/[。！？!?]?$/,'')+'。';
     const cls=q.split(/[，,；;]/).map(x=>x.trim()).filter(x=>x.length>=4);
     if(cls.length>1){
-      const score=cl=>(/(不是必須|並不是必須)[^，；]{0,10}(登記|書面|證人|告知)/.test(cl)?3:0)+['不是必須','並不是必須','不必','不用','不須','無須','無需','仍可','還可','可以','即可','就能','一律','合法','成立','生效','享有','拒絕','排除','已成年','有罪'].filter(w=>cl.includes(w)).length
-        -['並不是','不代表','並不代表','不得','不能','不可'].filter(w=>cl.includes(w)).length;
+      // Quote the firm conclusion, not a hypothetical/notice premise:
+      // 「就算沒有告知排除…，消費者也一定不能主張…」must cite the latter.
+      const score=cl=>{
+        let s=['不是必須','並不是必須','不必','不用','不須','無須','無需','仍可','還可','可以','即可','就能','一律','合法','成立','生效','享有','拒絕','排除','已成年','有罪'].filter(w=>cl.includes(w)).length;
+        if(/(不是必須|並不是必須)[^，；]{0,10}(登記|書面|證人|告知)/.test(cl))s+=6;
+        if(/(一定|當然|必然|一律)(不能|不得|不可|無法)[^，；]{0,14}(主張|退貨|解除|解約|撤回|告訴|拒絕|排除|享有|適用)/.test(cl))s+=5;
+        else if(/(不能|不得|不可|無法)[^，；]{0,14}(主張|退貨|解除|解約|撤回|告訴)/.test(cl)
+          &&!/(不能|不得|不可|無法)(僅|只|單|光)?(因|憑|以)/.test(cl))s+=3;
+        if(/(仍可|還可|可以|即可|就能|享有|適用)[^，；]{0,16}(無條件|退貨|解除|解約|七日|七天|權|生效|成立)/.test(cl))s+=3;
+        if(/(必須|須|要)?等到第[八九十0-9]+(日|天)|第[八九十0-9]+(日|天)(才|始|方)/.test(cl))s+=5;
+        if(/(並不是|不是|並非)(只要|凡是|凡|僅因|只因|單因|光憑|僅憑|只憑)/.test(cl))s-=6;
+        if(/(就算|即使|如果|假如|只要稱作|只要叫做|只要稱為)/.test(cl))s-=5;
+        if(/(是否|須確認|需確認|仍須確認|取決於)/.test(cl))s-=4;
+        if(/(沒有|未經|未|沒|已|經)(告知|通知)/.test(cl)&&!/(主張|退貨|解除契約|解約|拒絕)/.test(cl))s-=3;
+        if(/(並不是|不代表|並不代表)/.test(cl)&&!/(不是必須|並不是必須)/.test(cl))s-=2;
+        return s;
+      };
       const best=cls.reduce((a,b)=>score(b)>=score(a)?b:a,cls[0]);
       if(score(best)>0)q=best.replace(/[。！？!?]?$/,'')+'。';
     }
@@ -733,25 +761,44 @@ function detectLegalContradictions(content,add){
     // negation); 未告知 alone means the exception does not yet exclude.
     const informed=/(並非未(告知|通知)|不是未(告知|通知)|並非沒有(告知|通知)|不是沒有(告知|通知)|並非未提供)/.test(sent)||(!/(未經|未|沒有|沒)[^。；]{0,8}(告知|通知)/.test(sent)&&/(已(告知|通知)|經(告知|通知)|(告知|通知)消費者|(告知|通知)將排除|(告知|通知)排除)/.test(sent));
     const notInformed=!informed&&/(未經[^。；]{0,8}(告知|通知)|(未|沒有|沒)[^。；]{0,6}(告知|通知)|未提供|未揭露)/.test(sent);
-    const nonCustom=/(只是|僅是|僅|只)[^。；]{0,24}(現有|既有|標準|公版)[^。；]{0,16}(顏色|尺寸|規格|款式|選項)|從(現有|既有|標準)[^。；]{0,16}(顏色|尺寸|規格|款式)[^。；]{0,10}選擇|(未要求|並未要求|沒有要求|不是|並非|非)[^。；]{0,8}客製/.test(sent);
+    // Judge polarity on firm asserted clauses only. A denied universal
+    // (並不是只要客製就一定不能退貨) and a conditional clause (是否適用…
+    // 仍須確認是否告知) are not assertions of either outcome; a later firm
+    // clause remains independently reviewable.
+    const deniedUniversalClause=/(並不是|不是|並非)(只要|凡是|凡|僅因|只因|單因|光憑|僅憑|只憑)[^，；。]{0,36}(就|便)?(一定|當然|必然|一律)?(不能|不得|不可|無法|享有|適用|可以|得|能|必須)/;
+    const conditionalClause=/(是否|須確認|需確認|仍須確認|取決於|視[^，；。]{0,16}而定)/;
+    const assertedFirm=clauses.filter(cl=>!deniedUniversalClause.test(cl)&&!conditionalClause.test(cl)).join('，');
+    const existingSpecChoice=/(只是|僅是|僅|只)[^。；]{0,24}(現有|既有|標準|公版)[^。；]{0,16}(顏色|尺寸|規格|款式|選項)|從(現有|既有|標準)[^。；]{0,16}(顏色|尺寸|規格|款式)[^。；]{0,10}選擇/.test(assertedFirm);
+    // 「不是只要客製…」is not 「不是客製」; require immediate category negation.
+    const nonCustom=existingSpecChoice
+      ||/(未要求|並未要求|沒有要求)[^。；]{0,8}客製|(?:不是|並非|非)(?:屬於|屬|是)?(?:依消費者要求之)?客製/.test(assertedFirm);
     const exceptionCat=!nonCustom&&/(客製化|客製|訂製|易腐|生鮮|報紙|期刊|雜誌|已拆封[^。；]{0,8}(影音|軟體|衛生)|個人衛生用品)/.test(sent);
-    const assertsSeven=(/(仍可|也可以|仍享有|(?<!不)享有|(?<!不)適用|可以|(?<!不)得|(?<!不)能)[^。；]{0,14}(七日|七天|7日|7天)[^。；]{0,12}(解除|退貨|解約|權)/.test(sent)
-      ||/(七日|七天|7日|7天)[^。；]{0,10}(解除權|退貨權)[^。；]{0,10}(仍適用|仍享有|不受影響|不排除)/.test(sent))
-      &&!/(不一定|未必|不當然|並非一律|不一律|並不是[^。；]{0,16}(一律|仍|享有|適用)|並非[^。；]{0,16}(一律|仍|享有|適用))/.test(sent);
+    const assertsSeven=(/(仍可|也可以|仍享有|(?<!不)享有|(?<!不)適用|可以|(?<!不)得|(?<!不)能)[^。；]{0,14}(七日|七天|7日|7天)[^。；]{0,12}(解除|退貨|解約|權)/.test(assertedFirm)
+      ||/(七日|七天|7日|7天)[^。；]{0,10}(解除權|退貨權)[^。；]{0,10}(仍適用|仍享有|不受影響|不排除)/.test(assertedFirm)
+      ||/(仍可|還可|可以|即可|就能)[^。；]{0,10}無條件[^。；]{0,10}(退貨|解除|解約)/.test(assertedFirm))
+      &&!/(不一定|未必|不當然|並非一律|不一律|並不是[^。；]{0,16}(一律|仍|享有|適用)|並非[^。；]{0,16}(一律|仍|享有|適用))/.test(assertedFirm);
     // 「不能僅因是客製品就認定一定排除」negates the exclusion itself; the
     // excluded right need not be repeated after 排除.
-    const negatedExclusion=/(不能|不得|不可|無法|不應)(僅|只|單|光)?(因|憑|以)[^。；]{0,24}(排除|拒絕)/.test(sent)
-      ||/(不能|不得|不可)[^。；]{0,16}(認定|認為|主張)[^。；]{0,8}(一定|當然|必然)?排除/.test(sent)
-      ||/(不能|不得|不可)[^。；]{0,10}排除[^。；]{0,14}(七日|七天|7日|7天)/.test(sent)&&notInformed;
+    const negatedExclusion=/(不能|不得|不可|無法|不應)(僅|只|單|光)?(因|憑|以)[^。；]{0,24}(排除|拒絕)/.test(assertedFirm)
+      ||/(不能|不得|不可)[^。；]{0,16}(認定|認為|主張)[^。；]{0,8}(一定|當然|必然)?排除/.test(assertedFirm)
+      ||/(不能|不得|不可)[^。；]{0,10}排除[^。；]{0,14}(七日|七天|7日|7天)/.test(assertedFirm)&&notInformed;
     // Strip the notice clause first: 「沒有告知排除七日解除權」describes the
     // missing notice, it does not assert the consumer has no 7-day right.
-    const sentNoNotice=sent.replace(/(沒有|未經|未|沒)[^，。；]{0,6}(告知|通知)[^，。；]{0,16}(七日|七天|7日|7天)[^，。；]{0,8}/g,'');
+    const sentNoNotice=assertedFirm.replace(/(沒有|未經|未|沒)[^，。；]{0,4}(告知|通知)(消費者)?(將)?(排除)?(七日|七天|7日|7天)?(解除權|退貨權)?/g,'');
     const assertsNoSeven=!negatedExclusion&&/(不適用|排除|無|沒有|不得|不能|不可)[^。；]{0,14}(七日|七天|7日|7天)[^。；]{0,12}(解除|退貨|解約|權)?/.test(sentNoNotice)
-      ||!negatedExclusion&&/(七日|七天|7日|7天)[^。；]{0,10}(解除權|退貨權)[^。；]{0,10}(不適用|被排除|排除)/.test(sentNoNotice);
+      ||!negatedExclusion&&/(七日|七天|7日|7天)[^。；]{0,10}(解除權|退貨權)[^。；]{0,10}(不適用|被排除|排除)/.test(sentNoNotice)
+      ||!negatedExclusion&&/(一定|當然|必然|一律)(不能|不得|不可|無法)[^。；]{0,10}(退貨|解除|解約)/.test(sentNoNotice);
     if(nonCustom&&assertsNoSeven&&!/(瑕疵|店家自願|業者自願)/.test(sent))
-      legal('法律錯誤：僅自現有顏色、尺寸或規格中選擇，不屬依消費者要求之客製化給付，不能以合理例外排除七日解除權（消費者保護法第19條、合理例外準則第2條）',sent,'改為非客製化商品仍適用七日解除權','消費者保護法','19','客製化要件（現有規格選擇非客製）');
+      legal(existingSpecChoice
+        ?'法律錯誤：僅自現有顏色、尺寸或規格中選擇，不屬依消費者要求之客製化給付，不能以合理例外排除七日解除權（消費者保護法第19條、合理例外準則第2條）'
+        :'法律錯誤：原文表明商品非客製化，不能僅以依消費者要求之客製化給付例外排除七日解除權（消費者保護法第19條、合理例外準則第2條）',
+        sent,'改為非客製化商品仍適用七日解除權','消費者保護法','19',existingSpecChoice?'客製化要件（現有規格選擇非客製）':'客製化要件（原文表明非客製化）');
     if(exceptionCat&&assertsSeven&&!notInformed&&!/(店家自願|業者自願|自願提供|優於法定|另有約定|瑕疵)/.test(sent))
-      legal('法律錯誤：依消費者要求之客製化給付等合理例外情事，經企業經營者告知排除後，不適用七日解除權（消費者保護法第19條、通訊交易解除權合理例外情事適用準則第2條）',sent,'改為經告知排除後不適用七日解除權；未告知者仍可主張','消費者保護法','19','合理例外完整條件（類別＋告知）');
+      legal(informed
+        ?'法律錯誤：依消費者要求之客製化給付等合理例外情事，經企業經營者告知排除後，不適用七日解除權（消費者保護法第19條、通訊交易解除權合理例外情事適用準則第2條）'
+        :'法律錯誤：客製化等合理例外須同時符合類別與企業經營者告知排除要件；原文未載明告知狀態，不能一律斷言仍享有七日解除權（消費者保護法第19條、通訊交易解除權合理例外情事適用準則第2條）',
+        sent,informed?'改為經告知排除後不適用七日解除權；未告知者仍可主張':'補明是否已告知排除；經告知者不適用，未告知者仍可主張',
+        '消費者保護法','19','合理例外完整條件（類別＋告知）');
     if(exceptionCat&&assertsNoSeven&&notInformed)
       legal('法律錯誤：合理例外須經企業經營者告知消費者將排除解除權；未告知時消費者仍可主張七日解除權（消費者保護法第19條、合理例外準則第2條）',sent,'補上告知要件：未告知不得排除七日解除權','消費者保護法','19','合理例外完整條件（類別＋告知）');
     // Compound conclusion: a correct premise (未告知不能只因客製化排除)
@@ -761,9 +808,9 @@ function detectLegalContradictions(content,add){
     // whole-content context, with polarity guards for correct negations
     // (不能不告知就拒絕 / 並非不須告知即可拒絕 / …是錯誤的).
     const refuseNoNotice=
-      /(不須|不必|無須|無需|不需|不用|毋須|未經|未|沒有|沒|不)[^。；]{0,6}(告知|通知)[^。；]{0,24}(拒絕|一律排除|即可排除|就能排除|可以排除|(?<!不)得排除|不適用)[^。；]{0,16}(解除|退貨|解約|七日|七天|權)/.test(sent)
-      ||/(拒絕|排除)[^。；]{0,16}(解除|退貨|解約)[^。；]{0,16}(不須|不必|無須|無需|不需|不用|毋須)[^。；]{0,6}(告知|通知)/.test(sent)
-      ||/(告知|通知)[^。；]{0,8}(不是|並非|非)(必要|要件|前提)[^。；]{0,20}(拒絕|排除)[^。；]{0,16}(解除|退貨|解約)/.test(sent);
+      /(不須|不必|無須|無需|不需|不用|毋須|未經|未|沒有|沒|不)[^。；]{0,6}(告知|通知)[^。；]{0,24}(拒絕|一律排除|即可排除|就能排除|可以排除|(?<!不)得排除|不適用)[^。；]{0,16}(解除|退貨|解約|七日|七天|權)/.test(assertedFirm)
+      ||/(拒絕|排除)[^。；]{0,16}(解除|退貨|解約)[^。；]{0,16}(不須|不必|無須|無需|不需|不用|毋須)[^。；]{0,6}(告知|通知)/.test(assertedFirm)
+      ||/(告知|通知)[^。；]{0,8}(不是|並非|非)(必要|要件|前提)[^。；]{0,20}(拒絕|排除)[^。；]{0,16}(解除|退貨|解約)/.test(assertedFirm);
     const refuseNoNoticeGuard=
       /(並非|不是|並未)[^。；]{0,12}(不須|不必|無須|無需|不需|不用|毋須)[^。；]{0,6}(告知|通知)/.test(sent)
       ||/(不能|不得|不可|不應|無法)[^。；]{0,12}(不(告知|通知)|未(告知|通知)|沒有(告知|通知)|沒(告知|通知))[^。；]{0,16}(拒絕|排除)/.test(sent)
@@ -772,14 +819,14 @@ function detectLegalContradictions(content,add){
       ||/(沒有|未|沒)[^。；]{0,8}(告知|通知)[^。；]{0,24}(不得|不能|不可|不應|無法)[^。；]{0,20}(拒絕|排除|否定)/.test(sent)
       ||/(拒絕|排除)[^。；]{0,20}(是錯誤|錯誤的|不合法|違法|不成立|無效)/.test(sent)
       ||(/(仍享有|仍可主張|仍可|也可以|仍適用|還享有)[^。；]{0,16}(七日|七天|7日|7天|解除|退貨)/.test(sent)&&!/拒絕/.test(sent));
-    if(notInformed&&/(可以|(?<!不)得|(?<!不)能|即可|就能)[^。；]{0,6}(單憑|只憑|僅憑|光憑|只因|僅因|單因|憑|因)[^。；]{0,16}(客製|訂製)[^。；]{0,12}(否定|排除|拒絕)[^。；]{0,12}(解除|退貨|解約|權)/.test(sent)
-       &&!/(不得|不能|不可|不應|無法)[^。；]{0,20}(否定|排除|拒絕)/.test(sent))
+    if(notInformed&&/(可以|(?<!不)得|(?<!不)能|即可|就能)[^。；]{0,6}(單憑|只憑|僅憑|光憑|只因|僅因|單因|憑|因)[^。；]{0,16}(客製|訂製)[^。；]{0,12}(否定|排除|拒絕)[^。；]{0,12}(解除|退貨|解約|權)/.test(assertedFirm)
+       &&!/(不得|不能|不可|不應|無法)[^。；]{0,20}(否定|排除|拒絕)/.test(assertedFirm))
       legal('法律錯誤：合理例外須經企業經營者告知消費者將排除解除權；未告知不得單憑客製化否定七日解除權（消費者保護法第19條、通訊交易解除權合理例外情事適用準則第2條）',sent,'改為未告知時消費者仍可主張七日解除權','消費者保護法','19','合理例外完整條件（類別＋告知）');
     if(refuseNoNotice&&!refuseNoNoticeGuard
        &&(/(客製|訂製|合理例外|通訊交易|訪問交易|網購|網路購物|七日|七天|解除權)/.test(content)||/一律/.test(sent)))
       legal('法律錯誤：合理例外須經企業經營者告知消費者將排除解除權，未告知不得僅因客製化等類別一律拒絕解除契約；店家不須告知即可拒絕之結論不成立（消費者保護法第19條、通訊交易解除權合理例外情事適用準則第2條）',sent,'改為未告知時消費者仍可主張七日解除權，店家不得一律拒絕解除契約','消費者保護法','19','合理例外完整條件（類別＋告知）');
     // Day-N conclusion after a correct 7-day premise.
-    const dayN=sent.match(/(?:收受|收到|到貨|接受服務)[^。；]{0,12}?第\s*([0-9]+|[一二三四五六七八九十]+)\s*(?:日|天)[^。；]{0,16}?(仍可|也可以|可以|得|能|享有)[^。；]{0,14}(解除|退貨|解約)/);
+    const dayN=assertedFirm.match(/(?:收受|收到|到貨|接受服務)[^。；]{0,12}?第\s*([0-9]+|[一二三四五六七八九十]+)\s*(?:日|天)[^。；]{0,16}?(仍可|也可以|可以|得|能|享有)[^。；]{0,14}(解除|退貨|解約)/);
     if(dayN&&num(dayN[1])>7&&!notInformed&&!/(店家|業者|自願|優於|政策|承諾|約定|瑕疵)/.test(sent))
       legal(`法律錯誤：法定解除期間為收受商品或接受服務後7日內，第${num(dayN[1])}日已逾期間（消費者保護法第19條）`,sent,'改為7日內解除；未提供資訊或店家優於法定者另註明','消費者保護法','19','七日期間屆滿');
     // Minor complaint/withdrawal capacity is not civil capacity.
@@ -813,6 +860,10 @@ function detectLegalContradictions(content,add){
        ||/(七|7)\s*(日|天)\s*(過後|經過)[^。；]{0,8}?才(能|可|得)[^。；]{0,6}?(解除|退貨|解約)/.test(sent))
        ||/(?:要|須|必須|需要|得)?\s*(?:等)?\s*(過了|過|經過了|經過|滿了|滿)\s*(七|7)\s*(日|天)\s*才\s*(能|可|得|可以)?\s*(行使|解除|退貨|解約|主張)/.test(sent)&&!/(不必|不用|無須|無需|不須)(等|過|經過|滿)/.test(sent))
       legal('法律錯誤：通訊或訪問交易消費者得於收受商品或接受服務後7日內解除契約，不是7日後才能解除（消費者保護法第19條）',sent,'改為7日內解除契約','消費者保護法','19','七日期間方向');
+    if(/(通訊交易|訪問交易|網購|收受商品|接受服務|收到商品|消費者)/.test(sent)
+       &&/(?:必須|須|需要|要)?等到第\s*(八|8)\s*(日|天)[^。；]{0,10}(才|始|方)?[^。；]{0,6}(解除|退貨|解約|主張)|第\s*(八|8)\s*(日|天)(才|始|方)(能|可|得)?[^。；]{0,6}(解除|退貨|解約|主張)/.test(assertedFirm)
+       &&!/(不必|不用|無須|無需|不須|不是必須|並不是必須)[^。；]{0,6}等到第\s*(八|8)/.test(sent))
+      legal('法律錯誤：通訊或訪問交易消費者得於收受商品或接受服務後7日內解除契約，不是必須等到第八天才能解除（消費者保護法第19條）',sent,'改為7日內解除契約','消費者保護法','19','七日期間方向');
     if(/(通訊交易|訪問交易|網購)/.test(sent)
        &&/(七|7)\s*(日|天)內[^。；]{0,12}(不得|不能|不可|不許)[^。；]{0,8}(解除|退貨|解約)/.test(sent))
       legal('法律錯誤：七日內正是法定解除期間，消費者得於期間內解除契約（消費者保護法第19條）',sent,'改為7日內得解除契約','消費者保護法','19','七日期間方向');
@@ -830,11 +881,11 @@ function detectLegalContradictions(content,add){
        &&!negated&&!/(並非一律|並未一律|非一律|不一律|不當然|不適用|未必|不一定|沒有|不得主張|自願|店家政策|業者承諾|優於|另有約定|通訊交易|訪問交易)/.test(sent))
       legal('法律錯誤：七日解除權原則適用通訊或訪問交易，實體店購買不當然適用（消費者保護法第19條）',sent,'區分通訊／訪問交易與實體店購買，並註明法定例外與店家自願政策','消費者保護法','19','七日解除權交易類型');
     if(/(通訊交易|訪問交易|網購|網路購物|線上購買|解除契約資訊|解除權資訊)/.test(sent)&&/(七日|七天|7日|7天|解除|退貨)/.test(sent)){
-      if((/(所有|全部|任何|一律)[^。；]{0,14}(商品|交易|東西)?[^。；]{0,18}(都可|都可以|皆可|一律可|無條件)[^。；]{0,12}(退貨|解除|解約)/.test(sent)
-         ||/(沒有例外|無例外|不存在例外|不論例外|不管例外)/.test(sent)
-         ||/(客製化|客製|訂製|易腐|生鮮|已拆封[^。；]{0,8}(影音|軟體|數位)|報紙|期刊|雜誌)[^。；]{0,24}(一定|也可以|都可|一律|無條件|享有|適用)[^。；]{0,16}(七日|七天|7日|7天)?[^。；]{0,10}(退貨|解除|解約|權)/.test(sent)
-         ||/(所有|全部|任何)[^。；]{0,20}(包括|包含)[^。；]{0,16}(客製|訂製|易腐|生鮮)[^。；]{0,24}(都可|也可以|一律|無條件)[^。；]{0,14}(退貨|解除|解約)/.test(sent))
-         &&!notInformed&&!/(不適用|不一定|未必|不當然|並非一律|不享有|不得解除|不能解除)/.test(sent))
+      if((/(所有|全部|任何|一律)[^。；]{0,14}(商品|交易|東西)?[^。；]{0,18}(都可|都可以|皆可|一律可|無條件)[^。；]{0,12}(退貨|解除|解約)/.test(assertedFirm)
+         ||/(沒有例外|無例外|不存在例外|不論例外|不管例外)/.test(assertedFirm)
+         ||/(客製化|客製|訂製|易腐|生鮮|已拆封[^。；]{0,8}(影音|軟體|數位)|報紙|期刊|雜誌)[^。；]{0,24}(一定|也可以|都可|一律|無條件|享有|適用)[^。；]{0,16}(七日|七天|7日|7天)?[^。；]{0,10}(退貨|解除|解約|權)/.test(assertedFirm)
+         ||/(所有|全部|任何)[^。；]{0,20}(包括|包含)[^。；]{0,16}(客製|訂製|易腐|生鮮)[^。；]{0,24}(都可|也可以|一律|無條件)[^。；]{0,14}(退貨|解除|解約)/.test(assertedFirm))
+         &&!notInformed&&!/(不適用|不一定|未必|不當然|並非一律|不享有|不得解除|不能解除)/.test(assertedFirm))
         legal('法律錯誤：通訊交易七日解除權有行政院所定合理例外情事，不是所有商品一律無條件退貨（消費者保護法第19條）',sent,'註明合理例外情事與例外準則','消費者保護法','19','七日解除權合理例外');
       const dm=sent.match(new RegExp(`(?:收受商品|接受服務|收到商品|收貨|到貨)[^。；]{0,12}?(?:後)?\\s*(${NUM})\\s*(日|天)內[^。；]{0,14}(解除|退貨|解約)`));
       if(dm&&num(dm[1])!==7&&!/(店家|業者|自願|優於|政策|承諾|約定)/.test(sent))
@@ -946,6 +997,19 @@ function positiveLegalSupport(claim){
   const c=claim;
   const dateM=c.match(/(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
   const date=dateM?Number(dateM[1])*10000+Number(dateM[2])*100+Number(dateM[3]):null;
+  // Notice polarity: 「沒有告知排除」is missing notice, never informed.
+  const doubleNegInformed=/(並非未|不是未|並非沒有|不是沒有)[^，。；]{0,4}(告知|通知)/.test(c);
+  const negatedNotice=!doubleNegInformed&&/(沒有|未經|未|沒)[^，。；]{0,8}(告知|通知)/.test(c);
+  const informedPositive=doubleNegInformed
+    ||(!negatedNotice&&/(已告知|經告知|告知消費者|告知將排除|告知排除|事先告知|依法告知)/.test(c));
+  const cNoNotice=c.replace(/(沒有|未經|未|沒)[^，。；]{0,4}(告知|通知)(消費者)?(將)?(排除)?(七日|七天|7日|7天)?(解除權|退貨權)?/g,'');
+  const assertsNoSevenPositive=/(不適用|排除|無|沒有|不得|不能|不可)[^。；]{0,14}(七日|七天|7日|7天)/.test(cNoNotice);
+  const deniedCustomUniversal=
+    /(並不是|不是|並非)(只要|凡是|凡|僅因|只因|單因|光憑|僅憑|只憑)[^。；]{0,24}(客製|訂製)[^。；]{0,20}(就|便)?(一定|當然|必然|一律)?(不能|不得|不可|無法)[^。；]{0,10}(退貨|解除|解約|主張)/.test(c)
+    ||/(並不是|不是|並非)(僅因|只因|單因|光憑|僅憑|只憑)[^。；]{0,16}(客製|訂製)[^。；]{0,20}(一定|當然|必然|一律)?(排除|拒絕|否定)/.test(c);
+  const independentCustomError=
+    /(經告知|已告知|告知排除)[^。；]{0,24}(仍可|還可|可以|享有|適用)[^。；]{0,16}(無條件|退貨|解除|解約)/.test(c)
+    ||/(未告知|沒有告知|沒告知)[^。；]{0,24}(一定|當然|必然|一律)(不能|不得|不可|無法)[^。；]{0,14}(主張|退貨|解除|解約)/.test(c);
   const P=[
     // Temporal adult age
     [()=>date!=null&&date<20230101&&/(成年年齡|成年門檻)/.test(c)&&/(二十歲|20歲)/.test(c),'民法總則施行法','3-1','成年年齡適用時間（2023年1月1日前為20歲）'],
@@ -981,12 +1045,15 @@ function positiveLegalSupport(claim){
     [()=>/撤回告訴/.test(c)&&/第一審辯論終結前/.test(c),'刑事訴訟法','238','撤回告訴期限'],
     [()=>/(撤回告訴|撤告)/.test(c)&&/(不得|不能|不可)[^。；]{0,8}(再行告訴|再次提告|重新提告|再提告)/.test(c),'刑事訴訟法','238','撤回後再行告訴禁止'],
     [()=>/(推定無罪|無罪推定|未經[^。；]{0,12}判決確定[^。；]{0,12}無罪|有罪判決確定前)/.test(c),'刑事訴訟法','154','無罪推定'],
+    [()=>deniedCustomUniversal&&!independentCustomError
+      &&/(確認|須確認|仍須確認|取決於|視[^。；]{0,16}而定)/.test(c)&&/(告知|通知)/.test(c),
+      '消費者保護法','19','合理例外完整條件（客製不當然排除，須確認告知與其他條件）'],
     [()=>(/通訊交易|訪問交易|網購|網路購物/.test(c))&&/(收受商品|接受服務|收到商品)[^。；]{0,12}(七|7)\s*(日|天)內/.test(c)&&/(解除|退貨)/.test(c),'消費者保護法','19','七日解除期間'],
-    [()=>/(客製化|客製|訂製|易腐|生鮮)/.test(c)&&/(並非未告知|不是未告知|並非沒有告知|已告知|經告知|告知消費者|告知將排除|告知排除)/.test(c)&&/(不適用|排除|無|沒有|不得)[^。；]{0,14}(七日|七天|7日|7天)/.test(c)&&!/(仍可|也可以|仍享有|享有)[^。；]{0,14}(七日|七天|7日|7天)/.test(c),'消費者保護法','19','合理例外完整條件（類別＋告知）'],
-    [()=>(/(客製化|客製|訂製)/.test(c)&&/(告知排除|事先告知|依法告知|已告知)/.test(c)&&/(並非一律|並未一律|不一律|非一律)[^。；]{0,14}(七日|七天|7日|7天)/.test(c)),'消費者保護法','19','合理例外完整條件（類別＋告知）'],
+    [()=>/(客製化|客製|訂製|易腐|生鮮)/.test(c)&&informedPositive&&assertsNoSevenPositive&&!/(仍可|也可以|仍享有|享有)[^。；]{0,14}(七日|七天|7日|7天)/.test(c),'消費者保護法','19','合理例外完整條件（類別＋告知）'],
+    [()=>(/(客製化|客製|訂製)/.test(c)&&informedPositive&&/(並非一律|並未一律|不一律|非一律)[^。；]{0,14}(七日|七天|7日|7天)/.test(c)),'消費者保護法','19','合理例外完整條件（類別＋告知）'],
     [()=>(/(現有|既有|標準)[^。；]{0,16}(顏色|尺寸|規格|款式)/.test(c)&&/(七日|七天|7日|7天)/.test(c)&&/(享有|適用|可以|得)[^。；]{0,14}(解除|退貨|權)/.test(c)&&!/(不適用|不得|不能|排除)[^。；]{0,14}(七日|七天|7日|7天)/.test(c)),'消費者保護法','19','客製化要件（現有規格選擇非客製）'],
     [()=>/(未成年|限制行為能力|[0-9一二三四五六七八九十]+歲)/.test(c)&&/(撤回告訴|撤告)/.test(c)&&/(不須|不必|無須|無需|不需|不用)[^。；]{0,12}法定代理人[^。；]{0,8}(同意|允許)/.test(c),'刑事訴訟法','238','未成年人撤回告訴能力'],
-    [()=>/(客製化|客製|訂製)/.test(c)&&/(未事先(告知|通知)|未(告知|通知)|沒有(告知|通知)|沒有事先(告知|通知)|未經(告知|通知))/.test(c)&&/(不能|不得|不可)[^。；]{0,8}(僅|只|單|光)?(因|憑|以)[^。；]{0,20}(排除|拒絕|否定)/.test(c),'消費者保護法','19','合理例外完整條件（未告知不得僅因客製排除）'],
+    [()=>/(客製化|客製|訂製)/.test(c)&&/(未事先(告知|通知)|未(告知|通知)|沒有(告知|通知)|沒有事先(告知|通知)|未經(告知|通知))/.test(c)&&/(不能|不得|不可)[^。；]{0,8}(僅|只|單|光)?(因|憑|以)[^。；]{0,20}(排除|拒絕|否定)/.test(c)&&!independentCustomError,'消費者保護法','19','合理例外完整條件（未告知不得僅因客製排除）'],
     [()=>/(未提供|未告知|沒有告知)/.test(c)&&/(資訊|解除權)/.test(c)&&/(提供之次日|提供次日|告知之次日|告知次日)/.test(c),'消費者保護法','19','未提供資訊期間起算'],
     [()=>/(解除契約|退貨)/.test(c)&&/(無須|無需|不必|不須)[^。；]{0,10}(說明理由|負擔)/.test(c),'消費者保護法','19','解除無須理由與費用'],
     [()=>/(實體店|實體門市|店面|門市)/.test(c)&&/(並非一律|並未一律|不當然|不適用|未必)/.test(c)&&/(七日|七天|7日|7天)/.test(c),'消費者保護法','19','七日解除權交易類型'],
@@ -1216,15 +1283,37 @@ const checkable=claims.filter(c=>c.checkable).length;
 const completed=verification.filter(v=>v.verdict!=='not_processed').length; const coverage=checkable?Math.min(100,Math.round(completed/checkable*100)):0;
 // Dedupe near-identical must-fix (rule + trap same article)
 for(let i=findings.length-1;i>=0;i--){if(findings[i].level!=='must-fix')continue;
+if(findings[i].law==='消費者保護法'&&String(findings[i].article)==='19'
+  &&findings.some((f,j)=>j<i&&f.level==='must-fix'&&f.law==='消費者保護法'&&String(f.article)==='19'
+    &&String(f.quote||'').replace(/[。！？!?；;，,、\s]/g,'')===String(findings[i].quote||'').replace(/[。！？!?；;，,、\s]/g,''))){findings.splice(i,1);continue;}
 if(findings[i].source==='trap'&&findings[i].law&&findings.some((f,j)=>j!==i&&f.level==='must-fix'&&f.source==='element-rule'&&f.law===findings[i].law&&String(f.article)===String(findings[i].article))){findings.splice(i,1);continue;}const a=findings[i].issue.replace(/^法律錯誤：/,'');for(let j=0;j<i;j++){if(findings[j].level!=='must-fix')continue;const b=findings[j].issue.replace(/^法律錯誤：/,'');const refA=findings[i].law&&findings[i].article?findings[i].law+'第'+findings[i].article+'條':(a.match(/(?:民法|勞動基準法|刑事訴訟法|消費者保護法|刑法)第[0-9-]+條/)||[])[0],refB=findings[j].law&&findings[j].article?findings[j].law+'第'+findings[j].article+'條':(b.match(/(?:民法|勞動基準法|刑事訴訟法|消費者保護法|刑法)第[0-9-]+條/)||[])[0];const artA=refA,artB=refB;const grams=x=>new Set([...x].slice(0,-1).map((c,k)=>c+x[k+1]));const ga=grams(a),gb=grams(b);const sim=[...ga].filter(g=>gb.has(g)).length/Math.max(1,Math.min(ga.size,gb.size));if(a===b||(artA&&artA===artB&&sim>0.82&&!(findings[i].element&&findings[j].element&&findings[i].element!==findings[j].element))){findings.splice(i,1);break;}}}
 const must=findings.filter(f=>f.level==='must-fix');
 const nice=findings.filter(f=>f.level==='nice-to-have');
-// Bind every finding back to the exact claim(s) it came from.
+// Bind every finding back to the exact claim(s) it came from. Normalize
+// punctuation first: a quoted subclause ending in 。 must still bind to the
+// full claim where that subclause is followed by ，.
+const normClaimText=s=>String(s).replace(/[。！？!?；;，,、：:\s]/g,'');
 for(const f of findings){
   const quote=String(f.quote||'');
   const parts=quote.split('／').map(x=>x.trim()).filter(x=>x.length>=4);
-  f.claimIds=claims.filter(c=>quote&&(c.claim.includes(quote)||quote.includes(c.claim)
-    ||parts.some(part=>c.claim.includes(part)||part.includes(c.claim)))).map(c=>c.id);
+  f.claimIds=claims.filter(c=>{
+    const nc=normClaimText(c.claim);
+    return parts.some(part=>{
+      const np=normClaimText(part);
+      return np.length>=4&&(nc.includes(np)||np.includes(nc));
+    });
+  }).map(c=>c.id);
+  if(!f.claimIds.length&&f.level==='must-fix'&&claims.length){
+    const grams=s=>{const n=normClaimText(s);return new Set([...n].slice(0,-1).map((ch,i)=>ch+n[i+1]));};
+    const qg=grams(quote); let best=null,bestScore=0;
+    for(const c of claims){
+      const cg=grams(c.claim);
+      const hit=[...qg].filter(g=>cg.has(g)).length;
+      const overlap=hit/Math.max(1,Math.min(qg.size,cg.size));
+      if(overlap>bestScore){bestScore=overlap;best=c;}
+    }
+    if(best&&bestScore>=0.35)f.claimIds=[best.id];
+  }
 }
 // A claim contradicted by an exact rule/element finding is contradicted in
 // verification too; unrelated claims/articles are untouched.
@@ -1243,6 +1332,9 @@ for(const v of verification){
   if(must.some(f=>(f.claimIds||[]).includes(v.claimId)))continue;
   const sup=positiveLegalSupport(v.claim);
   if(!sup)continue;
+  // An unbound must-fix under the same article vetoes support until the
+  // binding is resolved; never show supported beside that contradiction.
+  if(must.some(f=>!(f.claimIds||[]).length&&f.law===sup.law&&String(f.article)===String(sup.article)))continue;
   v.verdict='supported_by_rule'; v.support='supported';
   v.bindings=[{claimId:v.claimId,law:sup.law,article:sup.article,element:sup.element}];
   v.evidenceQuote=sup.evidenceQuote;
@@ -1274,6 +1366,15 @@ for(const v of verification){
   v.verdict='supported_by_recalculation'; v.support='supported';
   v.evidenceQuote=expr.replace(/\s+/g,'')+'='+stated;
   v.note='算術重算一致：運算式、 宣稱數值與比較結論相符（內部重算）';
+}
+// Evidence-label consistency: blocked must not display supported with zero
+// contradicted. If a must-fix could not be bound to any claim, conservatively
+// downgrade support to unverified rather than contradict the final verdict.
+if(must.length&&verification.length&&!verification.some(v=>v.support==='contradicted')){
+  for(const v of verification)if(v.support==='supported'){
+    v.support='not_verified'; v.verdict='unverified_due_unbound_must_fix';
+    v.note='有 must-fix 未能精確綁定主張，為避免證據標籤與 blocked 矛盾，保守改標未查證，須人工核對';
+  }
 }
 let score=Math.max(0,100-must.length*18-nice.length*3);
 let status='ready';
