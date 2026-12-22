@@ -300,7 +300,7 @@ function detectLegalContradictions(content,add){
       const dv=d?num(d[1]):null, wv=w?num(w[1]):null;
       // A single "正常工時X小時" with X>12 is weekly; X<=12 daily.
       if(dv!=null&&dv!==8&&dv<=12&&!negated)add('must-fix',`法律錯誤：正常工時每日不得超過8小時，不是${dv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
-      else if(wv!=null&&wv!==40&&wv>12&&!negated)add('must-fix',`法律錯誤：正常工時每週不得超過40小時，不是${wv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
+      if(wv!=null&&wv!==40&&wv>12&&!negated)add('must-fix',`法律錯誤：正常工時每週不得超過40小時，不是${wv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
     }
     // Withholding wages: LSA art.26 prohibits advance deduction as penalty/compensation.
     if(/(預扣|先扣|事先扣除|預先扣除)[^。；]{0,8}(工資|薪資|薪水)/.test(sent)&&!/(不得|禁止|不可|不能|不應|違法)/.test(sent)
