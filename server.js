@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.16';
+const VERSION='2026-12-22.17';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -331,6 +331,41 @@ function detectContradictions(content,add){
     if(items.length>=2){const sum=items.reduce((a,b)=>a+b,0);
       if(Math.abs(sum-numVal(totalM[1]))>0.01)
         add('must-fix',`計算錯誤：各項 ${items.join('+')} 合計應為 ${sum} 元，不是 ${totalM[1]} 元`,ss.slice(Math.max(0,i-3),i+1).join('／'),'重新計算並修正總額與預算結論');}
+  }
+
+  // Chinese-numeral / mixed money arithmetic (budget, rent, deposit):
+  // explicit item amounts + stated total, monthly amount x months, and
+  // budget comparison polarity. Only fires on explicit totals/conclusions.
+  {
+    const MONEY='([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬]+)\\s*元';
+    const mv=x=>/^[0-9]/.test(x)?parseFloat(x.replace(/,/g,'')):cnToNum(x);
+    for(const sent of ss){
+      // monthly rent/amount x N months = stated total
+      const mul=sent.match(new RegExp('(?:每月|月租|租金)[^。；]{0,16}?'+MONEY+'[^。；]{0,24}?(?:押金|住|租|共|連續)?\\s*([0-9]+|[一二兩三四五六七八九十]+)\\s*個月[^。；]{0,16}?(?:合計|總共|總計|共|為|是)\\s*'+MONEY));
+      if(mul){const expect=mv(mul[1])*mv(mul[2]),stated=mv(mul[3]);
+        if(expect!=null&&stated!=null&&Math.abs(expect-stated)>0.01)
+          add('must-fix',`計算錯誤：每月 ${mv(mul[1])} 元 × ${mv(mul[2])} 個月應為 ${expect} 元，不是 ${stated} 元`,sent,'重新計算租金／押金總額');}
+      // item amounts before explicit total (exclude budget figure itself)
+      const tot=sent.match(new RegExp('(?:合計|總共|總計|總額)\\s*(?:為|是)?\\s*'+MONEY));
+      if(tot){
+        const before=sent.slice(0,sent.indexOf(tot[0]));
+        const items=[...before.matchAll(new RegExp(MONEY,'g'))]
+          .filter(m=>!/預算[^，。；]{0,6}$/.test(before.slice(Math.max(0,m.index-8),m.index)))
+          .map(m=>mv(m[1])).filter(v=>v!=null);
+        if(items.length>=2){const sum=items.reduce((a,b)=>a+b,0),stated=mv(tot[1]);
+          if(stated!=null&&Math.abs(sum-stated)>0.01)
+            add('must-fix',`計算錯誤：各項 ${items.join('+')} 合計應為 ${sum} 元，不是 ${stated} 元`,sent,'重新計算並修正總額與預算結論');}
+        // budget polarity vs stated total
+        const bud=sent.match(new RegExp('預算[^，。；]{0,8}?'+MONEY));
+        if(bud){const b=mv(bud[1]),stated=mv(tot[1]);
+          if(b!=null&&stated!=null){
+            if(/(未超過預算|不超過預算|在預算內|預算內|沒有超支|未超支|不超支)/.test(sent)&&stated>b)
+              add('must-fix',`計算結論錯誤：合計 ${stated} 元已超過預算 ${b} 元，與「未超過預算」矛盾`,sent,'依重算結果修正預算結論');
+            if(/(超過預算|超出預算|已超支|超支了)/.test(sent)&&!/未超過|不超過|沒有超|未超支|不超支/.test(sent)&&stated<=b)
+              add('must-fix',`計算結論錯誤：合計 ${stated} 元未超過預算 ${b} 元，與「超過預算」矛盾`,sent,'依重算結果修正預算結論');
+          }}
+      }
+    }
   }
   // Transfer pairs within nearby sentences (avoid global overwrite in long text)
   for(let i=0;i<ss.length;i++){
@@ -687,7 +722,8 @@ function detectLegalContradictions(content,add){
     if(/(告訴期間|六個月|6個月)[^。；]{0,16}(屆滿前|期滿前|到期前)[^。；]{0,10}(不得|不能|不可|不許)[^。；]{0,8}告訴/.test(sent))
       legal('法律錯誤：告訴期間是知悉犯人起6個月內之最遲期限，期間內即可告訴（刑事訴訟法第237條）',sent,'改為6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
     if(/(通訊交易|訪問交易|網購|收受商品|接受服務|收到商品|消費者)/.test(sent)
-       &&((/(收受商品|接受服務|收到商品|收貨|到貨)[^。；]{0,14}?(七|7)\s*(日|天)\s*(後|以後|之後)\s*(才|始|方)?\s*(能|可|得|解除|退貨|解約)/.test(sent))
+       &&((/(收受商品|接受服務|收到商品|收貨|到貨|收受|收到)[^。；]{0,14}?(七|7)\s*(日|天)\s*(後|以後|之後)\s*(才|始|方)?\s*(能|可|得|解除|退貨|解約)/.test(sent))
+       ||(/(七|7)\s*(日|天)\s*(後|以後|之後)\s*才\s*(能|可|得)[^。；]{0,8}?(解除|退貨|解約)/.test(sent))
        ||/(必須|須|需要|要)?\s*等\s*(七|7)\s*(日|天)\s*(過後|經過|後|以後|之後)[^。；]{0,8}?(才|始|方)?\s*(能|可|得)?[^。；]{0,6}?(解除|退貨|解約)/.test(sent)
        ||/(七|7)\s*(日|天)\s*(過後|經過)[^。；]{0,8}?才(能|可|得)[^。；]{0,6}?(解除|退貨|解約)/.test(sent))&&!/(不必|不用|無須|無需|不須)等/.test(sent))
       legal('法律錯誤：通訊或訪問交易消費者得於收受商品或接受服務後7日內解除契約，不是7日後才能解除（消費者保護法第19條）',sent,'改為7日內解除契約','消費者保護法','19','七日期間方向');
