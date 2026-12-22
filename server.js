@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.15';
+const VERSION='2026-12-22.16';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -283,9 +283,9 @@ function detectContradictions(content,add){
   };
   const fmtN=v=>Math.round(v*100)/100;
   for(const sent of [...splitCompound(content),...ss]){
-    const exprM=sent.match(/(\(?\s*[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[+＋\-−－*×xX÷/]\s*\(?\s*[0-9][0-9,]*(?:\.[0-9]+)?\)?)+)/);
+    const exprM=sent.match(/(\(?\s*[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*(?:[+＋\-−－*×xX÷/]|乘以|除以|加上|減去|乘|除|加|減)\s*\(?\s*[0-9][0-9,]*(?:\.[0-9]+)?\)?)+)/);
     let value=null,exprText=null;
-    if(exprM){value=evalExpr(exprM[1].replace(/＋/g,'+').replace(/[−－]/g,'-'));exprText=exprM[1].replace(/\s+/g,'');}
+    if(exprM){value=evalExpr(exprM[1].replace(/＋/g,'+').replace(/[−－]/g,'-').replace(/乘以|乘/g,'*').replace(/除以|除/g,'/').replace(/加上|加/g,'+').replace(/減去|減/g,'-'));exprText=exprM[1].replace(/\s+/g,'');}
     const pct=sent.match(/([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:元|小時|人|件)?\s*的\s*([0-9]+(?:\.[0-9]+)?)\s*%/);
     if(value==null&&pct){value=numVal(pct[1])*parseFloat(pct[2])/100;exprText=pct[1]+'的'+pct[2]+'%';}
     const pctUp=sent.match(/([0-9][0-9,]*(?:\.[0-9]+)?)[^。；]{0,8}?(增加|成長|上漲|減少|降低)\s*([0-9]+(?:\.[0-9]+)?)\s*%/);
@@ -400,7 +400,7 @@ function detectLegalContradictions(content,add){
         // Adult / non-adult assertions (positive and negated).
         const negAdult=/(非成年人|未成年人|不是成年人|尚未成年|還未成年|不算成年|不是成年|並非成年)/.test(clause)
           &&!/(不是|並非|並未)未成年/.test(clause);
-        const posAdult=!negAdult&&/(是成年人|已成年|屬於成年人|為成年人|是成年|成年了)/.test(clause);
+        const posAdult=!negAdult&&!/(不是|並非|尚未|還未|未)成年/.test(clause)&&/(是成年人|已經成年|已成年|也成年|就算成年|算是成年|屬於成年人|為成年人|是成年|成年了)/.test(clause);
         if(posAdult&&disjoint(18,Infinity)&&tv==null)
           legal(`法律錯誤：滿18歲才成年，${prefix}${age}歲尚未成年（民法第12條）`,sent,'改為未滿18歲為未成年人','民法','12','成年身分');
         if(negAdult&&subset(18,Infinity))
@@ -658,7 +658,8 @@ function detectLegalContradictions(content,add){
     const assertsSeven=(/(仍可|也可以|仍享有|(?<!不)享有|(?<!不)適用|可以|(?<!不)得|(?<!不)能)[^。；]{0,14}(七日|七天|7日|7天)[^。；]{0,12}(解除|退貨|解約|權)/.test(sent)
       ||/(七日|七天|7日|7天)[^。；]{0,10}(解除權|退貨權)[^。；]{0,10}(仍適用|仍享有|不受影響|不排除)/.test(sent))
       &&!/(不一定|未必|不當然|並非一律|不一律)/.test(sent);
-    const assertsNoSeven=/(不適用|排除|無|沒有|不得|不能|不可)[^。；]{0,14}(七日|七天|7日|7天)[^。；]{0,12}(解除|退貨|解約|權)?/.test(sent)
+    const negatedExclusion=/(不能|不得|不可|無法|不應)(僅|只|單)?(因|憑|以)[^。；]{0,20}排除[^。；]{0,14}(七日|七天|7日|7天)/.test(sent)||/(不能|不得|不可)[^。；]{0,10}排除[^。；]{0,14}(七日|七天|7日|7天)/.test(sent)&&notInformed;
+    const assertsNoSeven=!negatedExclusion&&/(不適用|排除|無|沒有|不得|不能|不可)[^。；]{0,14}(七日|七天|7日|7天)[^。；]{0,12}(解除|退貨|解約|權)?/.test(sent)
       ||/(七日|七天|7日|7天)[^。；]{0,10}(解除權|退貨權)[^。；]{0,10}(不適用|被排除|排除)/.test(sent);
     if(nonCustom&&assertsNoSeven&&!/(瑕疵|店家自願|業者自願)/.test(sent))
       legal('法律錯誤：僅自現有顏色、尺寸或規格中選擇，不屬依消費者要求之客製化給付，不能以合理例外排除七日解除權（消費者保護法第19條、合理例外準則第2條）',sent,'改為非客製化商品仍適用七日解除權','消費者保護法','19','客製化要件（現有規格選擇非客製）');
@@ -685,8 +686,10 @@ function detectLegalContradictions(content,add){
       legal('法律錯誤：告訴乃論之罪應自知悉犯人時起於6個月內告訴，不是6個月後才能告訴（刑事訴訟法第237條）',sent,'改為知悉犯人時起6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
     if(/(告訴期間|六個月|6個月)[^。；]{0,16}(屆滿前|期滿前|到期前)[^。；]{0,10}(不得|不能|不可|不許)[^。；]{0,8}告訴/.test(sent))
       legal('法律錯誤：告訴期間是知悉犯人起6個月內之最遲期限，期間內即可告訴（刑事訴訟法第237條）',sent,'改為6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
-    if(/(通訊交易|訪問交易|網購|收受商品|接受服務|收到商品)/.test(sent)
-       &&/(收受商品|接受服務|收到商品|收貨|到貨)[^。；]{0,14}?(七|7)\s*(日|天)\s*(後|以後|之後)\s*(才|始|方)?\s*(能|可|得|解除|退貨|解約)/.test(sent))
+    if(/(通訊交易|訪問交易|網購|收受商品|接受服務|收到商品|消費者)/.test(sent)
+       &&((/(收受商品|接受服務|收到商品|收貨|到貨)[^。；]{0,14}?(七|7)\s*(日|天)\s*(後|以後|之後)\s*(才|始|方)?\s*(能|可|得|解除|退貨|解約)/.test(sent))
+       ||/(必須|須|需要|要)?\s*等\s*(七|7)\s*(日|天)\s*(過後|經過|後|以後|之後)[^。；]{0,8}?(才|始|方)?\s*(能|可|得)?[^。；]{0,6}?(解除|退貨|解約)/.test(sent)
+       ||/(七|7)\s*(日|天)\s*(過後|經過)[^。；]{0,8}?才(能|可|得)[^。；]{0,6}?(解除|退貨|解約)/.test(sent))&&!/(不必|不用|無須|無需|不須)等/.test(sent))
       legal('法律錯誤：通訊或訪問交易消費者得於收受商品或接受服務後7日內解除契約，不是7日後才能解除（消費者保護法第19條）',sent,'改為7日內解除契約','消費者保護法','19','七日期間方向');
     if(/(通訊交易|訪問交易|網購)/.test(sent)
        &&/(七|7)\s*(日|天)內[^。；]{0,12}(不得|不能|不可|不許)[^。；]{0,8}(解除|退貨|解約)/.test(sent))
@@ -1020,7 +1023,7 @@ for(const v of verification){
 for(const v of verification){
   if(v.support==='contradicted'||v.support==='supported')continue;
   if(must.some(f=>(f.claimIds||[]).includes(v.claimId)))continue;
-  const m=v.claim.match(/(\(?\s*[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[+＋\-−－*×xX÷/]\s*\(?\s*[0-9][0-9,]*(?:\.[0-9]+)?\)?)+)\s*(?:=|等於)\s*([0-9][0-9,]*(?:\.[0-9]+)?)/);
+  const m=v.claim.match(/(\(?\s*[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[+＋\-−－*×xX÷/]\s*\(?\s*[0-9][0-9,]*(?:\.[0-9]+)?\)?)+)\s*(?:=|＝|等於)\s*([0-9][0-9,]*(?:\.[0-9]+)?)/);
   const pct=v.claim.match(/([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:元|小時|人|件)?\s*的\s*([0-9]+(?:\.[0-9]+)?)\s*%\s*(?:是|為|=|等於)\s*([0-9][0-9,]*(?:\.[0-9]+)?)/);
   let val=null,stated=null,expr=null;
   if(m){expr=m[1];stated=parseFloat(m[2].replace(/,/g,''));
