@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-21.25';
+const VERSION='2026-12-22.5';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -82,27 +82,40 @@ function sentences(text){return text.split(/(?<=[。！？!?；;\n])|(?<=\.)\s+(
 function extractClaims(text){
 return sentences(text).filter(s=>s.length>=6).slice(0,500).map((s,i)=>({id:'C-'+String(i+1).padStart(3,'0'),claim:s,checkable:/\d|法|條|開放|休館|免費|罰|小時|分鐘|公里|公尺|天|年|月|元|%|\b(is|are|was|were|has|have|can|cannot|will|increased|decreased|found|shows|causes|contains|located|opened|closed|announced|reported|launched|discovered|published|released)\b|[A-Z]{2,}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(s)||(s.length>=6&&/(是|為|位於|屬於|有[^。；]{0,10}(顆|個|名|種|座|條)|[一二三四五六七八九十兩]+\s*(顆|個|名|種|座|條|人))/.test(s))||(s.length>=6&&!/[？?]$|我覺得|我認為|建議|請|謝謝|哈哈|虛構|希望|待確認|先確認|前提|設定為/.test(s))}));
 }
+const LAW_ALIASES={'勞基法':'勞動基準法','中華民國刑法':'刑法','刑法典':'刑法','消保法':'消費者保護法','公平法':'公平交易法','勞退條例':'勞工退休金條例','性平工作法':'性別平等工作法','移民法':'入出國及移民法','食安法':'食品安全衛生管理法','勞保條例':'勞工保險條例','健保法':'全民健康保險法','職安法':'職業安全衛生法','租賃條例':'租賃住宅市場發展及管理條例','憲法':'中華民國憲法'};
 function findLawCitations(text){
 const out=[]; const seen=new Set();
-const names=[...new Set([...LAW_DATA.laws.map(x=>x.law),...LAW_DATA.index.map(x=>x.name)])].sort((a,b)=>b.length-a.length);
-for(const name of names){
-const re=new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*第\\s*([0-9一二三四五六七八九十百千萬兩]+)\\s*條','g');
+const canonical=[...new Set([...LAW_DATA.laws.map(x=>x.law),...LAW_DATA.index.map(x=>x.name)])];
+const names=[...new Set([...canonical,...Object.keys(LAW_ALIASES)])].sort((a,b)=>b.length-a.length);
+for(const alias of names){
+const name=LAW_ALIASES[alias]||alias;
+const re=new RegExp(alias.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*第\\s*([0-9一二三四五六七八九十百千萬兩]+)(?:\\s*條\\s*之\\s*([0-9一二三四五六七八九十]+)|\\s*[-之]\\s*([0-9一二三四五六七八九十]+)\\s*條|\\s*條)','g');
 let m; while((m=re.exec(text))){
-const article=cnToNum(m[1]); if(!article) continue;
+const base=cnToNum(m[1]); if(!base) continue;
+const sub=(m[2]||m[3])?cnToNum(m[2]||m[3]):null;
+const article=sub?base+'-'+sub:String(base);
 const key=name+article; if(seen.has(key)) continue; seen.add(key);
-const hit=LAW_DATA.laws.find(x=>x.law===name && Number(x.article)===article);
+const hit=LAW_DATA.laws.find(x=>x.law===name && String(x.article)===article);
 const idx=LAW_DATA.index.find(x=>x.name===name);
 const pcode=(hit&&hit.pcode)||(idx&&idx.pcode)||null;
-out.push({law:name,article,known:!!hit,title:hit?hit.title:null,summary:hit?hit.summary:null,
+out.push({law:name,article,known:!!hit,title:hit?hit.title:null,summary:hit?hit.summary:null,category:hit?hit.category:null,
 officialUrl:pcode?officialLawUrl(pcode,article):'https://law.moj.gov.tw/'});
 }
 }
 return out;
 }
+function findRelevantLaws(text,preset){
+if(preset!=='legal'&&!/(刑法|民法|勞基法|勞動基準法|契約|租約|加班|資遣|詐欺|竊盜|傷害|侵權|賠償|結婚|婚姻|離婚|夫妻|外籍配偶|居留|戶籍|工作|雇主|勞工|退休|育嬰|性騷擾|職災|消費|退貨|廣告|定型化|公平交易|信用卡|電子支付|食品|標示)/.test(text)) return [];
+return LAW_DATA.laws.map(x=>{
+let score=0; for(const k of (x.keywords||[])) if(k.length>=2&&text.includes(k)) score+=k.length;
+if(text.includes(x.title)) score+=8;
+return {...x,score,officialUrl:officialLawUrl(x.pcode,x.article)};
+}).filter(x=>x.score>=2).sort((a,b)=>b.score-a.score).slice(0,12);
+}
 async function verifyClaims(claims, preset, citations=[]){
 const checked=[];
 const queue=claims.filter(x=>x.checkable); const deadline=Date.now()+25000; for(let bi=0;bi<queue.length;bi+=30){ if(Date.now()>deadline){for(const c of queue.slice(bi))checked.push({claimId:c.id,claim:c.claim,query:'',searchOk:false,verdict:'not_processed',support:'not_verified',note:'查證逾時，尚未處理；保留已完成結果',sources:[],candidateSources:[]}); break;} await Promise.all(queue.slice(bi,bi+30).map(async c=>{
-const known=citations.find(x=>x.known && c.claim.includes(x.law) && c.claim.includes(String(x.article)));
+const known=citations.find(x=>x.known && c.claim.includes(x.law) && (c.claim.includes(String(x.article))||c.claim.includes(String(x.article).replace('-','之'))));
 if(known){checked.push({claimId:c.id,claim:c.claim,query:'法條庫比對',searchOk:true,verdict:'official_candidate_found',support:'not_verified',note:'法條庫已收錄並附官方條文連結；找到來源不等於內容已支持主張，仍須核對原文',sources:[{title:known.law+'第'+known.article+'條 '+known.title,url:known.officialUrl,host:'law.moj.gov.tw',official:true}]});return;}
 const q=c.claim.replace(/[。！？!?；;]/g,' ').slice(0,80)+(preset==='legal'?' site:law.moj.gov.tw':'');
 const s=await publicSearch(q);
@@ -161,15 +174,16 @@ function detectContradictions(content,add){
   // Closing time vs entry/visit time
   let close=null,closeS='';
   for(const s of ss){ if(/(關門|閉館|打烊|結束營業|停止入場)/.test(s)){const t=parseClockNear(s,/(關門|閉館|打烊|結束營業|停止入場)/); if(t!=null){close=t;closeS=s;}} }
-  if(close!=null) for(const s of ss){ if(/(入場|進場|參觀|抵達|前往|安排)/.test(s)&&s!==closeS){let t=parseClockNear(s,/(入場|進場|參觀|抵達|前往|安排)/); if(t!=null&&close>=720&&t<720&&t+720>=close)t+=720; if(t!=null&&t>=close) add('must-fix',`內文矛盾：${fmtClock(close)}關門，卻安排${fmtClock(t)}入場／參觀`,closeS+'／'+s,'改至關門前並預留參觀時間，或更換景點');}}
+  if(close!=null) for(const s of ss){ if(/(入場|進場|參觀|抵達|前往|安排)/.test(s)){let t=parseClockNear(s,/(入場|進場|參觀|抵達|前往|安排)/); if(t!=null&&close>=720&&t<720&&t+720>=close)t+=720; if(t!=null&&t>=close) add('must-fix',`內文矛盾：${fmtClock(close)}關門，卻安排${fmtClock(t)}入場／參觀`,closeS+'／'+s,'改至關門前並預留參觀時間，或更換景點');}}
   // Dietary restrictions vs menu
   const diet=[
     {ban:/(不吃|忌口|過敏|避免)[^。；]{0,8}海鮮|海鮮過敏/,food:/(蝦|蟹|魚|貝|蛤|蚵|章魚|魷魚|海鮮)/,label:'海鮮'},
+    {ban:/(不吃|忌口|避免)[^。；]{0,8}(絞肉|肉餡)/,food:/(肉包|水餃|餛飩|絞肉|肉餡)/,label:'絞肉'},
     {ban:/(不吃|忌口|過敏|避免)[^。；]{0,8}(豬肉|牛肉|羊肉|雞肉)/,food:/(豬排|牛肉麵|羊肉|雞排|肉包|香腸)/,label:'肉類'},
     {ban:/吃素|素食者|全素|蛋奶素/,food:/(蝦|蟹|魚|豬|牛|羊|雞|肉包|香腸|海鮮)/,label:'葷食'},
     {ban:/(不吃|忌口|過敏)[^。；]{0,8}(花生|堅果|牛奶|蛋)/,food:/(花生|堅果|牛奶|起司|蛋糕|蛋)/,label:'過敏原'}
   ];
-  for(const d of diet){const b=ss.find(s=>d.ban.test(s)); const f=ss.find(s=>s!==b&&d.food.test(s)&&/(點了|點餐|安排[^。；]{0,12}吃|買給|選了|吃了|替[^。；]{0,8}點)/.test(s)&&!/(不含|沒有|無海鮮|避開|取消|改為|改吃|提到|原本|曾考慮|不安排)/.test(s)); if(b&&f)add('must-fix',`內文矛盾：飲食限制為避開${d.label}，卻安排相關食物`,b+'／'+f,'更換餐點並再次核對旅客飲食限制');}
+  for(const d of diet){const b=ss.find(s=>d.ban.test(s)); const f=ss.find(s=>s!==b&&d.food.test(s)&&/(點了|點餐|安排[^。；]{0,12}吃|買[^。；]{0,10}給|選了|吃了|替[^。；]{0,8}點|確定含|含有|符合|適合|可以吃|沒問題)/.test(s)&&!/(不含|沒有|無海鮮|避開|取消|改為|改吃|提到|原本|曾考慮|不安排|餡料未知|成分未知|先確認|確認後再)/.test(s)); if(b&&f)add('must-fix',`內文矛盾：飲食限制為避開${d.label}，卻安排相關食物`,b+'／'+f,'更換餐點並再次核對旅客飲食限制');}
   // Transfer feasibility: start time + travel duration > transport time
   let start=null,startS='',dur=null,durS='';
   for(const s of ss){
@@ -208,7 +222,7 @@ function detectContradictions(content,add){
     [/膽囊[^。；，、]{0,6}(製造|產生|分泌)膽汁|肝臟[^。；，、]{0,4}只(?:負責)?儲存膽汁/,'膽汁由肝臟製造，膽囊負責儲存與濃縮膽汁'],
     [/彎月[^。；]{0,16}(月食|地球影子)|月相[^。；]{0,24}地球的?影子[^。；]{0,16}造成/,'月相由日地月相對位置造成，彎月不表示正在月食'],
     [/蒸發[^。；]{0,20}(分解|拆解)[^。；]{0,12}(氧原子|氫原子)|水分子[^。；]{0,12}永久分解/,'蒸發是液態水轉為水蒸氣，水分子不分解成原子'],[/水星[^。；]{0,16}(最熱|比金星[^。；]{0,8}熱)|木星[^。；]{0,16}(最小|體積墊底|體積最小|墊底)|(?:體積墊底|體積最小|最小)[^。；]{0,12}木星|水星[^。；]{0,24}176\s*個?地球日/,'金星最熱、木星最大、水星公轉約88地球日（176為太陽日），主體、比較方向或數值錯誤'],[/火星[^。；]{0,8}(三顆|3顆|三個)衛星/,'火星有兩顆衛星'],[/九大行星|太陽系有九顆行星/,'太陽系有八顆行星，冥王星為矮行星'],[/凝結[^。；]{0,16}蒸發|蒸發[^。；]{0,16}變成液態/,'蒸發與凝結方向相反'],[/台北101[^。；]{0,24}市府路\s*145\s*號|市府路\s*145\s*號[^。；]{0,24}台北101/,'台北101地址為市府路45號，不是145號'],
-    [/演化[^。；]{0,12}人類[^。；]{0,8}由(現代)?猴子變/,'人類與現代猴子有共同祖先，不是直接由現代猴子變成']
+    [/夏天[^。；]{0,20}(靠近|接近)太陽|地球[^。；]{0,12}近日點[^。；]{0,12}夏天|夏季[^。；]{0,16}日地距離[^。；]{0,8}(最短|最小)/,'四季主要由地軸傾斜造成，不是日地距離遠近'],[/胰臟[^。；]{0,12}(製造|分泌)膽汁|脾臟[^。；]{0,12}(製造|分泌)胰島素|腎臟[^。；]{0,12}(製造|分泌)(膽汁|胰島素)/,'器官功能錯誤：膽汁由肝臟製造、胰島素由胰臟分泌'],[/1\s*公里\s*(等於|=)\s*(100|10000)\s*公尺|1\s*小時\s*(等於|=)\s*60\s*秒|1\s*公升\s*(等於|=)\s*(100|10000)\s*毫升/,'單位換算錯誤'],[/演化[^。；]{0,12}人類[^。；]{0,8}由(現代)?猴子變/,'人類與現代猴子有共同祖先，不是直接由現代猴子變成']
   ];
   for(const [re,msg] of sci){const m=content.match(re); if(m&&!/(不是|並非|非由|不會|不能)/.test(m[0]))add('must-fix','科普事實錯誤：'+msg,m[0],'依教材或官方科學來源修正');}
   // Quantity conflicts: received/ordered counts same unit
@@ -222,6 +236,36 @@ function detectContradictions(content,add){
   for(let i=0;i<recv.length;i++)for(let j=i+1;j<recv.length;j++){
     if(recv[i].unit===recv[j].unit&&recv[i].v!==recv[j].v)
       add('must-fix',`內文矛盾：數量前後不一致（${recv[i].v}${recv[i].unit}／${recv[j].v}${recv[j].unit}）`,recv[i].s+'／'+recv[j].s,'核對實際數量並統一敘述');
+  }
+
+  // Arithmetic: explicit a+b+c and stated total / budget limit (internal data, no external check needed)
+  const numVal=x=>parseFloat(String(x).replace(/,/g,''));
+  for(const sent of ss){
+    const expr=sent.match(/([0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[+＋]\s*[0-9][0-9,]*(?:\.[0-9]+)?)+)/);
+    if(expr){
+      const parts=expr[1].split(/[+＋]/).map(numVal); const sum=parts.reduce((a,b)=>a+b,0);
+      const rest=sent.slice(sent.indexOf(expr[1])+expr[1].length);
+      const stated=rest.match(/(?:=|等於|合計|總共|共|為)\s*([0-9][0-9,]*(?:\.[0-9]+)?)/);
+      if(stated&&Math.abs(numVal(stated[1])-sum)>0.01)
+        add('must-fix',`計算錯誤：${expr[1].replace(/\s+/g,'')} 應為 ${sum}，不是 ${stated[1]}`,sent,'重新計算並修正總額與後續結論');
+      const limit=sent.match(/(?:未超過|不超過|低於|在)\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:元|以內|上限|預算)?/);
+      if(limit&&/(未超過|不超過|低於)/.test(sent)&&sum>numVal(limit[1]))
+        add('must-fix',`計算錯誤：合計 ${sum} 已超過 ${limit[1]}，不能稱未超過`,sent,'修正總額或預算結論');
+    }
+  }
+  // Itemised amounts followed by a stated total in nearby sentences
+  for(let i=0;i<ss.length;i++){
+    if(!/(合計|總共|總計|總額)/.test(ss[i]))continue;
+    const totalM=ss[i].match(/(?:合計|總共|總計|總額)[^0-9]{0,6}([0-9][0-9,]*(?:\.[0-9]+)?)/);
+    if(!totalM)continue;
+    const items=[];
+    for(let k=Math.max(0,i-3);k<i;k++){
+      if(/[+＋]/.test(ss[k]))continue;
+      for(const m of ss[k].matchAll(/([0-9][0-9,]*(?:\.[0-9]+)?)\s*元/g))items.push(numVal(m[1]));
+    }
+    if(items.length>=2){const sum=items.reduce((a,b)=>a+b,0);
+      if(Math.abs(sum-numVal(totalM[1]))>0.01)
+        add('must-fix',`計算錯誤：各項 ${items.join('+')} 合計應為 ${sum} 元，不是 ${totalM[1]} 元`,ss.slice(Math.max(0,i-3),i+1).join('／'),'重新計算並修正總額與預算結論');}
   }
   // Transfer pairs within nearby sentences (avoid global overwrite in long text)
   for(let i=0;i<ss.length;i++){
@@ -267,16 +311,20 @@ if(walk && Number(walk[1])<=5 && /(夜市|車站|機場|捷運)/.test(s)) add('m
 }
 detectContradictions(content,add);
 for(const trap of LAW_DATA.traps){
-const m=content.match(new RegExp(trap.pattern));
-if(m) add('must-fix',trap.issue+'（'+trap.law+'）',m[0],'依官方條文修正，附 law.moj.gov.tw 連結');
+const re=new RegExp(trap.pattern,'g'); let m;
+while((m=re.exec(content))){
+const before=content.slice(Math.max(0,m.index-8),m.index);
+if(/(不得|禁止|不應|不可)$/.test(before.trimEnd())||/(不得|禁止|不應)/.test(before)) continue;
+add('must-fix',trap.issue+'（'+trap.law+'）',m[0],'依官方條文修正，附 law.moj.gov.tw 連結'); break;
 }
-const citations=findLawCitations(content);
+}
+const citations=findLawCitations(content); const relevantLaws=findRelevantLaws(content,preset);
 for(const c of citations){
 if(!c.known) add('nice-to-have',`法條引用未收錄：${c.law}第${c.article}條，須查官方原文`,c.law+'第'+c.article+'條',c.officialUrl);
 }
 // Known citation content mismatch heuristics
-if(/刑法第\s*320\s*條/.test(content)&&/詐欺/.test(content)) add('must-fix','刑法第320條是竊盜，不是詐欺；詐欺為第339條','刑法第320條','修正條號並附官方連結');
-if(/刑法第\s*339\s*條/.test(content)&&/竊盜/.test(content)) add('must-fix','刑法第339條是詐欺，不是竊盜；竊盜為第320條','刑法第339條','修正條號並附官方連結');
+if(/刑法第\s*320\s*條[^。；]{0,6}(是|為)詐欺/.test(content)) add('must-fix','刑法第320條是竊盜，不是詐欺；詐欺為第339條','刑法第320條','修正條號並附官方連結');
+if(/刑法第\s*339\s*條[^。；]{0,6}(是|為)竊盜/.test(content)) add('must-fix','刑法第339條是詐欺，不是竊盜；竊盜為第320條','刑法第339條','修正條號並附官方連結');
 if(/(醫療|藥|治療|法律|投資|稅)/.test(content)&&!/(僅供參考|不構成|請諮詢|向.*確認|專業)/.test(content))
 add('nice-to-have','高風險建議缺免責與確認提醒','','加註僅供參考，個案向主管機關或專業人士確認');
 
@@ -302,21 +350,21 @@ const revision=[
 ].join('\n');
 return {version:VERSION,status,score,coverage,claimCoverage:coverage,verificationCoverage:coverage,supportedClaims:verification.filter(v=>v.support==='supported').length,extractedClaims:claims.length,checkableClaims:checkable,sentForVerification:verification.length,unverifiedClaims:verification.filter(v=>v.support!=='supported'&&v.support!=='contradicted').length,candidateClaims:verification.filter(v=>v.verdict==='official_candidate_found').length,notProcessedClaims:verification.filter(v=>v.verdict==='not_processed').length,coverageNote:'覆蓋率=實際完成查證/可查證主張，未處理不計入，不是正確率',completedVerification:verification.filter(v=>v.verdict!=='not_processed').length,confidence,preset,
 checkedAt:new Date().toISOString(),elapsedMs:Date.now()-started,
-mustFix:must,niceToHave:nice,citations,claims,verification,revisionInstruction:revision,
+mustFix:must,niceToHave:nice,citations,relevantLaws,lawLibrary:{total:LAW_DATA.laws.length,byLaw:Object.fromEntries([...new Set(LAW_DATA.laws.map(x=>x.law))].map(n=>[n,LAW_DATA.laws.filter(x=>x.law===n).length])),updated:LAW_DATA.updated},claims,verification,revisionInstruction:revision,
 disclaimer:'規則審查與公開搜尋查證，不用 AI 金鑰；官方來源仍須人工核對原文，法律醫療財務個案請諮詢專業人士。'};
 }
 
 const server=http.createServer(async(req,res)=>{
 try{
 const url=new URL(req.url,'http://localhost');
-if(url.pathname==='/api/health') return send(res,200,{ok:true,service:'ai-review-workbench',version:VERSION,time:new Date().toISOString()});
+if(url.pathname==='/api/health') return send(res,200,{ok:true,service:'ai-review-workbench',version:VERSION,lawCount:LAW_DATA.laws.length,lawsUpdated:LAW_DATA.updated,time:new Date().toISOString()});
 if(url.pathname==='/api/laws'){
 const q=(url.searchParams.get('q')||'').trim();
 const laws=LAW_DATA.laws.filter(x=>!q||JSON.stringify(x).includes(q))
 .map(x=>({...x,officialUrl:officialLawUrl(x.pcode,x.article),fullUrl:lawFullUrl(x.pcode)}));
 const index=LAW_DATA.index.filter(x=>!q||JSON.stringify(x).includes(q))
 .map(x=>({...x,fullUrl:lawFullUrl(x.pcode)}));
-return send(res,200,{updated:LAW_DATA.updated,source:LAW_DATA.source,laws,index});
+return send(res,200,{updated:LAW_DATA.updated,source:LAW_DATA.source,total:LAW_DATA.laws.length,returned:laws.length,laws,index});
 }
 if(url.pathname==='/api/review'&&req.method==='POST'){
 const body=await readBody(req);
