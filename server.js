@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.9';
+const VERSION='2026-12-22.10';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -293,6 +293,38 @@ function detectLegalContradictions(content,add){
       const v=m?num(m[1]||m[2]):null;
       if(v!=null&&v!==18&&!negated)add('must-fix',`法律錯誤：台灣滿18歲為成年，不是${v}歲（民法第12條）`,sent,'改為滿18歲成年，並附官方條文連結');
     }
+    // Element contradiction from candidate rules: Civil Code art.12/13/982.
+    // Age vs adult status (both directions), guarding correct negations.
+    {
+      const am=sent.match(/(?<![0-9])([0-9]{1,2}|[一二三四五六七八九十]{1,4})(?![0-9])\s*歲/);
+      const age=am?num(am[1]):null;
+      const foreign=/(外國|日本|韓國|美國|英國|舊法|修法前|2023年以前|投票|飲酒|駕駛|刑事責任)/.test(sent);
+      if(age!=null&&!foreign){
+        if(age>=18&&/(非成年人|未成年人|不是成年人|尚未成年|不算成年|還未成年)/.test(sent)&&!/(不是|並非|並未)未成年/.test(sent))
+          add('must-fix',`法律錯誤：滿18歲為成年，${age}歲不是未成年人（民法第12條）`,sent,'改為滿18歲成年');
+        if(age<18&&/(是成年人|已成年|屬於成年人|為成年人)/.test(sent)&&!/(不是|並非|尚未|還未|未)成年/.test(sent))
+          add('must-fix',`法律錯誤：滿18歲才成年，${age}歲尚未成年（民法第12條）`,sent,'改為未滿18歲為未成年人');
+        // Capacity: under 7 none; 7-17 limited (married-minor exception guarded).
+        if(/(完全行為能力|完全能力)/.test(sent)&&age<18&&!/(已結婚|結婚者)/.test(sent)&&!/(沒有|不具|不具備|無)完全/.test(sent))
+          add('must-fix',age<7?`法律錯誤：未滿7歲無行為能力，${age}歲不具完全行為能力（民法第13條）`:`法律錯誤：滿7歲以上未成年人僅有限制行為能力，${age}歲不具完全行為能力（民法第13條）`,sent,'依年齡改為無行為能力或限制行為能力');
+        if(age<7&&/限制行為能力/.test(sent)&&!/(不是|並非|沒有|無)限制/.test(sent))
+          add('must-fix',`法律錯誤：未滿7歲無行為能力，不是限制行為能力（民法第13條）`,sent,'改為無行為能力');
+        if(age>=7&&age<18&&/(無行為能力)/.test(sent)&&!/(不是|並非|監護宣告)/.test(sent))
+          add('must-fix',`法律錯誤：滿7歲以上未成年人有限制行為能力，原則不是無行為能力（民法第13條）`,sent,'改為限制行為能力；監護宣告另論');
+      }
+    }
+    // Marriage form art.982: written + 2+ witnesses signing + household registration.
+    if(/(結婚|婚姻|婚宴|婚禮)/.test(sent)){
+      const regGuard=/(仍須|必須|應向|須向|不能免|不得免|不可免|無法免|不免|仍應)[^。；]{0,8}登記|登記[^。；]{0,6}(不可少|必要|才成立|始成立)/.test(sent);
+      if(!regGuard&&/(婚宴|婚禮|儀式|證人|宴客|公開儀式)[^。；]{0,20}(免登記|不用登記|無須登記|無需登記|不必登記|不須登記|即可成立|就成立|即成立|就算結婚|就是結婚)/.test(sent))
+        add('must-fix','法律錯誤：結婚須書面、二人以上證人簽名並向戶政機關登記，婚宴或證人不能免登記（民法第982條）',sent,'補上書面、二人以上證人簽名與戶政登記三要件');
+      if(!regGuard&&/(結婚|婚姻)[^。；]{0,16}(免登記|不用登記|無須登記|無需登記|不必登記|不須登記)/.test(sent))
+        add('must-fix','法律錯誤：結婚應向戶政機關登記，不能免登記（民法第982條）',sent,'改為須向戶政機關為結婚登記');
+      const wm=sent.match(/(?:只需|只要|僅需|僅要|有|須|需要)?\s*(?<![0-9])([0-9]|[一二兩])(?![0-9])\s*(?:名|位|個)?證人/);
+      const wv=wm?num(wm[1]==='兩'?'二':wm[1]):null;
+      if(wv!=null&&wv<2&&!/(不足|不夠|至少|二人以上|兩人以上|2人以上)/.test(sent))
+        add('must-fix',`法律錯誤：結婚須二人以上證人簽名，${wv}名證人不足（民法第982條）`,sent,'改為二人以上證人簽名');
+    }
     // Normal working hours: LSA art.30, 8/day 40/week. Skip flexible-hours schemes.
     if(/(正常工時|正常上班時間|正常工作時間|法定工時|每日工時|每天工時|一日工時|每週工時|每星期工時|一週工時)/.test(sent)&&!/(變形工時|彈性工時|四週|八週|二週)/.test(sent)){
       const d=sent.match(/(?:每日|每天|一日|一天|正常工時|正常上班時間|正常工作時間)[^。；0-9]{0,16}?(?<![0-9])([0-9]{1,2}|[一二三四五六七八九十]{1,4})(?![0-9])\s*(?:個)?小時/);
@@ -324,7 +356,7 @@ function detectLegalContradictions(content,add){
 // a candidate rule, not adjudication; unverified elements block a firm conclusion.
 function buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verification,status){
   const ss=sentences(content);
-  const legalWords=/(法|條|依法|合法|違法|不得|必須|應|可以|有權|義務|權利|有罪|無罪|賠償|解約|退貨|工資|工時|成年|契約|繼承|告訴|起訴)/;
+  const legalWords=/(法|條|依法|合法|違法|不得|必須|應|可以|有權|義務|權利|有罪|無罪|賠償|解約|退貨|工資|工時|成年|未成年|行為能力|結婚|婚姻|證人|登記|契約|繼承|告訴|起訴)/;
   const facts=ss.filter(x=>!legalWords.test(x)).slice(0,20);
   const assertions=ss.filter(x=>legalWords.test(x)).slice(0,20);
   const issueMap=[
@@ -346,7 +378,7 @@ function buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verif
   for(const l of relevantLaws){const k=l.law+l.article; if(ruleKeys.has(k)||rules.length>=8)continue; ruleKeys.add(k);
     rules.push({law:l.law,article:l.article,title:l.title,summary:l.summary||'',officialUrl:l.officialUrl,source:'關鍵字候選',adjudicated:false});}
 
-  const coreRules=[[/成年|成人/,'民法','12'],[/工時|加班|上班時間/,'勞動基準法','30'],[/預扣|扣薪|預先扣/,'勞動基準法','26'],[/告訴|起訴|有罪|無罪/,'刑事訴訟法','154'],[/退貨|七日|七天/,'消費者保護法','19'],[/繼承|遺產/,'民法','1148']];
+  const coreRules=[[/結婚|婚姻|婚宴|證人/,'民法','982'],[/行為能力/,'民法','13'],[/成年|成人|未成年/,'民法','12'],[/工時|加班|上班時間/,'勞動基準法','30'],[/預扣|扣薪|預先扣/,'勞動基準法','26'],[/告訴|起訴|有罪|無罪/,'刑事訴訟法','154'],[/退貨|七日|七天/,'消費者保護法','19'],[/繼承|遺產/,'民法','1148']];
   for(const [re,law,article] of coreRules){if(!re.test(content))continue;const k=law+article;if(ruleKeys.has(k))continue;const hit=LAW_DATA.laws.find(x=>x.law===law&&String(x.article)===article);if(hit){ruleKeys.add(k);rules.unshift({law,article,title:hit.title,summary:hit.summary||'',officialUrl:officialLawUrl(hit.pcode,article),source:'爭點核心法條',adjudicated:false});}}
   const must=findings.filter(f=>f.level==='must-fix');
   const elements=rules.map(r=>{
