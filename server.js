@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.19';
+const VERSION='2026-12-22.20';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -341,7 +341,7 @@ function detectContradictions(content,add){
     const mv=x=>/^[0-9]/.test(x)?parseFloat(x.replace(/,/g,'')):cnToNum(x);
     for(const sent of ss){
       const AMT='([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬]+)\\s*元?';
-      const budRem=sent.match(new RegExp('預算\\s*'+AMT+'[^。；]{0,16}?(?:花了|花|支出|用了|用掉)\\s*'+AMT+'[^。；]{0,16}?(?:還剩|剩下|餘|剩)\\s*'+AMT));
+      const budRem=sent.match(new RegExp('預算\\s*(?:新臺幣|新台幣|臺幣|台幣)?\\s*'+AMT+'[^。；]{0,16}?(?:已經花費|已花費|花費了|花費|花了|支出|已支出|用了|用掉|花)\\s*(?:新臺幣|新台幣|臺幣|台幣)?\\s*'+AMT+'[^。；]{0,16}?(?:餘額|剩餘|還剩|剩下|餘|剩)\\s*(?:為|是)?\\s*(?:新臺幣|新台幣|臺幣|台幣)?\\s*'+AMT));
       if(budRem){const exp=mv(budRem[1])-mv(budRem[2]),stated=mv(budRem[3]);
         if(exp!=null&&stated!=null&&Math.abs(exp-stated)>0.01)
           add('must-fix',`計算錯誤：預算 ${mv(budRem[1])} 元減支出 ${mv(budRem[2])} 元應餘 ${exp} 元，不是 ${stated} 元`,sent,'重新計算預算餘額');}
@@ -349,7 +349,7 @@ function detectContradictions(content,add){
       if(rentTerse){const exp=mv(rentTerse[1])*mv(rentTerse[2]),stated=mv(rentTerse[3]);
         if(exp!=null&&stated!=null&&mv(rentTerse[1])>=100&&Math.abs(exp-stated)>0.01)
           add('must-fix',`計算錯誤：租金 ${mv(rentTerse[1])} 元 × ${mv(rentTerse[2])} 個月應為 ${exp} 元，不是 ${stated} 元`,sent,'重新計算租金總額');}
-      const bal=sent.match(new RegExp('(?:總價|總額|應付|價金)?\\s*'+AMT+'[^。；]{0,10}?(?:已付|付了|付)\\s*'+AMT+'[^。；]{0,12}?(?:還要付|還需付|尚欠|還欠|還付|餘款)\\s*'+AMT));
+      const bal=sent.match(new RegExp('(?:總價|總額|應付|價金)?\\s*(?:新臺幣|新台幣|臺幣|台幣)?\\s*'+AMT+'[^。；]{0,10}?(?:已支付|已付|付了|付)\\s*(?:新臺幣|新台幣|臺幣|台幣)?\\s*'+AMT+'[^。；]{0,12}?(?:還應支付|尚應支付|應再支付|還應付|尚應付|還要支付|還需支付|還要付|還需付|尚欠|還欠|還付|餘款|未付餘額|未付)\\s*(?:為|是)?\\s*(?:新臺幣|新台幣|臺幣|台幣)?\\s*'+AMT));
       if(bal&&/(總價|總額|應付|價金|付|萬)/.test(sent)){const exp=mv(bal[1])-mv(bal[2]),stated=mv(bal[3]);
         if(exp!=null&&stated!=null&&mv(bal[1])>=100&&Math.abs(exp-stated)>0.01)
           add('must-fix',`計算錯誤：總額 ${mv(bal[1])} 元已付 ${mv(bal[2])} 元應餘 ${exp} 元，不是 ${stated} 元`,sent,'重新計算未付餘額');}
@@ -740,7 +740,7 @@ function detectLegalContradictions(content,add){
        ||(/(七|7)\s*(日|天)\s*(後|以後|之後)\s*才\s*(能|可|得)[^。；]{0,8}?(解除|退貨|解約)/.test(sent))
        ||/(必須|須|需要|要)?\s*等\s*(七|7)\s*(日|天)\s*(過後|經過|後|以後|之後)[^。；]{0,8}?(才|始|方)?\s*(能|可|得)?[^。；]{0,6}?(解除|退貨|解約)/.test(sent)
        ||/(七|7)\s*(日|天)\s*(過後|經過)[^。；]{0,8}?才(能|可|得)[^。；]{0,6}?(解除|退貨|解約)/.test(sent))
-       ||/(過|經過)\s*(七|7)\s*(日|天)\s*才\s*(能|可|得|可以)?\s*(行使|解除|退貨|解約)/.test(sent)&&!/(不必|不用|無須|無需|不須)等/.test(sent))
+       ||/(?:要|須|必須|需要|得)?\s*(?:等)?\s*(過了|過|經過了|經過|滿了|滿)\s*(七|7)\s*(日|天)\s*才\s*(能|可|得|可以)?\s*(行使|解除|退貨|解約|主張)/.test(sent)&&!/(不必|不用|無須|無需|不須)(等|過|經過|滿)/.test(sent))
       legal('法律錯誤：通訊或訪問交易消費者得於收受商品或接受服務後7日內解除契約，不是7日後才能解除（消費者保護法第19條）',sent,'改為7日內解除契約','消費者保護法','19','七日期間方向');
     if(/(通訊交易|訪問交易|網購)/.test(sent)
        &&/(七|7)\s*(日|天)內[^。；]{0,12}(不得|不能|不可|不許)[^。；]{0,8}(解除|退貨|解約)/.test(sent))
