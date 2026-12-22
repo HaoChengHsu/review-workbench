@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.29';
+const VERSION='2026-12-22.30';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -332,19 +332,31 @@ function detectContradictions(content,add){
         add('must-fix',`日期計算錯誤：${dm[1]}年${dm[2]}月${dm[3]}日後${dm[4]}日應為${expect.getUTCFullYear()}年${expect.getUTCMonth()+1}月${expect.getUTCDate()}日`,sent,'重新計算日期並核對期限方向（內／前／後）');
     }
   }
-  // Itemised amounts followed by a stated total in nearby sentences
+  // Revision advice must name the actual context, never a guessed one:
+  // a wage total is not 租金／押金, a non-budget total has no 預算結論.
+  const moneyFix=text=>/(租金|房租|押金|月租)/.test(text)?'重新計算租金／押金總額'
+    :/(工資|薪資|薪水|獎金)/.test(text)?'重新計算工資與獎金總額'
+    :/預算/.test(text)?'重新計算並修正總額與預算結論':'重新計算並修正總額';
+  // Itemised amounts followed by a stated total in nearby sentences.
+  // A monthly rate is not an item, and an addition stated in the total
+  // sentence itself （再加一萬元，總額…） is handled by the cross-sentence
+  // subtotal rule below, not by summing previous sentences alone.
   for(let i=0;i<ss.length;i++){
     if(!/(合計|總共|總計|總額)/.test(ss[i]))continue;
     const totalM=ss[i].match(/(?:合計|總共|總計|總額)[^0-9]{0,6}([0-9][0-9,]*(?:\.[0-9]+)?)/);
     if(!totalM)continue;
+    if(/(再加|另加|加上|加)[^。；]{0,16}?[0-9][0-9,]*\s*元[^。；]{0,20}?(合計|總共|總計|總額)/.test(ss[i]))continue;
     const items=[];
     for(let k=Math.max(0,i-3);k<i;k++){
       if(/[+＋]/.test(ss[k]))continue;
-      for(const m of ss[k].matchAll(/([0-9][0-9,]*(?:\.[0-9]+)?)\s*元/g))items.push(numVal(m[1]));
+      for(const m of ss[k].matchAll(/([0-9][0-9,]*(?:\.[0-9]+)?)\s*元/g)){
+        if(/(每月|月租|月薪|每個月)[^。；]{0,8}$/.test(ss[k].slice(Math.max(0,m.index-12),m.index)))continue;
+        items.push(numVal(m[1]));
+      }
     }
     if(items.length>=2){const sum=items.reduce((a,b)=>a+b,0);
       if(Math.abs(sum-numVal(totalM[1]))>0.01)
-        add('must-fix',`計算錯誤：各項 ${items.join('+')} 合計應為 ${sum} 元，不是 ${totalM[1]} 元`,ss.slice(Math.max(0,i-3),i+1).join('／'),'重新計算並修正總額與預算結論');}
+        add('must-fix',`計算錯誤：各項 ${items.join('+')} 合計應為 ${sum} 元，不是 ${totalM[1]} 元`,ss.slice(Math.max(0,i-3),i+1).join('／'),moneyFix(ss.slice(Math.max(0,i-3),i+1).join('')));}
   }
 
   // Chinese-numeral / mixed money arithmetic (budget, rent, deposit):
@@ -371,7 +383,7 @@ function detectContradictions(content,add){
       const mul=sent.match(new RegExp('(?:每月|月租|租金)[^。；]{0,16}?'+MONEY+'[^。；]{0,24}?(?:押金|住|租|共|連續)?\\s*([0-9]+|[一二兩三四五六七八九十]+)\\s*個月(?:[^。；]{0,16}?(?:加|加上|另加|含)[^。；]{0,10}?'+MONEY+')?[^。；]{0,16}?(?:合計|總共|總計|共|為|是)\\s*'+MONEY));
       if(mul){const extra=mul[3]!=null?mv(mul[3]):0;const expect=mv(mul[1])*mv(mul[2])+extra,stated=mv(mul[4]);
         if(expect!=null&&stated!=null&&Math.abs(expect-stated)>0.01)
-          add('must-fix',`計算錯誤：每月 ${mv(mul[1])} 元 × ${mv(mul[2])} 個月${extra?'＋'+extra+' 元':''}應為 ${expect} 元，不是 ${stated} 元`,sent,'重新計算租金／押金總額');}
+          add('must-fix',`計算錯誤：每月 ${mv(mul[1])} 元 × ${mv(mul[2])} 個月${extra?'＋'+extra+' 元':''}應為 ${expect} 元，不是 ${stated} 元`,sent,moneyFix(sent));}
       // item amounts before explicit total (exclude budget figure itself)
       const tot=sent.match(new RegExp('(?:合計|總共|總計|總額)\\s*(?:為|是)?\\s*'+MONEY));
       if(tot){
@@ -381,7 +393,7 @@ function detectContradictions(content,add){
           .map(m=>mv(m[1])).filter(v=>v!=null);
         if(items.length>=2&&!/(每月|月租|租金)[^。；]{0,40}個月/.test(before)){const sum=items.reduce((a,b)=>a+b,0),stated=mv(tot[1]);
           if(stated!=null&&Math.abs(sum-stated)>0.01)
-            add('must-fix',`計算錯誤：各項 ${items.join('+')} 合計應為 ${sum} 元，不是 ${stated} 元`,sent,'重新計算並修正總額與預算結論');}
+            add('must-fix',`計算錯誤：各項 ${items.join('+')} 合計應為 ${sum} 元，不是 ${stated} 元`,sent,moneyFix(sent));}
         // budget polarity vs stated total
         const bud=sent.match(new RegExp('預算[^，。；]{0,8}?'+MONEY));
         if(bud){const b=mv(bud[1]),stated=mv(tot[1]);
@@ -393,6 +405,14 @@ function detectContradictions(content,add){
           }}
       }
     }
+    // Cross-sentence accumulation: stated subtotal, then an added amount,
+    // then a stated grand total （合計九萬元；若再加一萬元獎金，總額是
+    // 十一萬元）. Chinese and Arabic numerals; the monthly rate that
+    // produced the subtotal is never added again.
+    const cross=content.match(new RegExp('(?:合計|總計|小計|共計|共)\\s*(?:為|是)?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬億]+)\\s*元[^。]{0,60}?(?:再加|另加|加上|加)\\s*([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬億]+)\\s*元[^。；]{0,30}?(?:總額|合計|總共|總計)\\s*(?:為|是)?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬億]+)\\s*元'));
+    if(cross){const sub=mv(cross[1]),addAmt=mv(cross[2]),stated=mv(cross[3]);
+      if(sub!=null&&addAmt!=null&&stated!=null&&Math.abs(sub+addAmt-stated)>0.01)
+        add('must-fix',`計算錯誤：小計 ${sub} 元加 ${addAmt} 元應為 ${sub+addAmt} 元，不是 ${stated} 元`,cross[0],moneyFix(cross[0]));}
   }
   // Transfer pairs within nearby sentences (avoid global overwrite in long text)
   for(let i=0;i<ss.length;i++){
@@ -438,7 +458,9 @@ function detectLegalContradictions(content,add){
         ||/(必須|須|要)?等到第[八九十0-9]+(日|天)/.test(cl)
         ||/(不是必須|並不是必須)[^，；]{0,10}(登記|書面|證人|告知)/.test(cl)));
     if(deniedIdx>=0&&!independentError)return;
-    if(!independentError&&!/而是/.test(target)&&/(並不是|並非|不是必須|並不是必須|不代表|並不代表|不等於|並不等於)/.test(target)
+    // Contrastive negation 不是A，而是/反而/倒是B asserts B: the negation
+    // denies A only, so it must never suppress a finding against B.
+    if(!independentError&&!/(而是|反而|倒是)/.test(target)&&/(並不是|並非|不是必須|並不是必須|不代表|並不代表|不等於|並不等於)/.test(target)
        &&!/(不是必須|並不是必須)[^。；]{0,12}(登記|書面|證人|告知|通知|保存|給付|發給|同意|提出告訴|撤回)/.test(target)
        &&!/(不代表|並不代表|不等於|並不等於)[^。；]{0,12}(不得|不能|不可|無須|無需|不必|不須|不用)/.test(target)
        &&!/(並不是|並非)[^。；]{0,8}(不能|不得|不可|無法)/.test(target))return;
@@ -463,8 +485,8 @@ function detectLegalContradictions(content,add){
         if(/(是否|須確認|需確認|仍須確認|取決於)/.test(cl))s-=4;
         if(/(沒有|未經|未|沒|已|經)(告知|通知)/.test(cl)&&!/(主張|退貨|解除契約|解約|拒絕)/.test(cl))s-=3;
         if(/(並不是|不代表|並不代表)/.test(cl)&&!/(不是必須|並不是必須)/.test(cl))s-=2;
-        if(/而是/.test(cl)||/(過後|之後|後)才|必須[^，；]{0,16}(過後|之後)/.test(cl))s+=6;
-        if(/(並不是|不是|並非)/.test(cl)&&!/而是/.test(cl))s-=4;
+        if(/(而是|反而|倒是)/.test(cl)||/(過後|之後|後)才|必須[^，；]{0,16}(過後|之後)|超過[^，；]{0,8}才/.test(cl))s+=6;
+        if(/(並不是|不是|並非)/.test(cl)&&!/(而是|反而|倒是)/.test(cl))s-=4;
         return s;
       };
       const best=cls.reduce((a,b)=>score(b)>=score(a)?b:a,cls[0]);
@@ -746,14 +768,17 @@ function detectLegalContradictions(content,add){
       legal('法律錯誤：雇主不得預扣勞工工資作為違約金或賠償費用，經同意亦不能據此預扣（勞動基準法第26條）',sent,'刪除預扣工資敘述；損害賠償應另循合法途徑','勞動基準法','26','禁止預扣工資');
 
     // ---- Criminal Procedure art.237/238 complaint period and withdrawal ----
-    if(/(告訴乃論|告訴期間|知悉犯人|得為告訴之人)/.test(sent)){
-      const pm=sent.match(new RegExp(`(?:知悉犯人|知悉|告訴期間|提出告訴|告訴)[^。；]{0,20}?(${NUM})\\s*(個月|月|年)`));
+    // Synonym-normalized copy for matching only (半年=六個月, 知道犯人=
+    // 知悉犯人); quotes keep the original wording.
+    const sent237=sent.replace(/半年/g,'六個月').replace(/(知道|得知|發現)犯人/g,'知悉犯人');
+    if(/(告訴乃論|告訴期間|知悉犯人|得為告訴之人)/.test(sent237)){
+      const pm=sent237.match(new RegExp(`(?:知悉犯人|知悉|告訴期間|提出告訴|告訴)[^。；]{0,20}?(${NUM})\\s*(個月|月|年)`));
       if(pm){
         const months=pm[2]==='年'?num(pm[1])*12:num(pm[1]);
         if(months!=null&&months!==6)
           legal(`法律錯誤：告訴乃論之罪應自得為告訴之人知悉犯人之時起於6個月內告訴，不是${pm[1]}${pm[2]}（刑事訴訟法第237條）`,sent,'改為知悉犯人時起6個月內','刑事訴訟法','237','告訴期間');
       }
-      if(/(告訴期間|六個月|6個月)[^。；]{0,16}(自犯罪|從犯罪|犯罪時|案發|發生時)[^。；]{0,8}(起算|計算)/.test(sent)&&!/(知悉犯人)/.test(sent))
+      if(/(告訴期間|六個月|6個月)[^。；]{0,16}(自犯罪|從犯罪|犯罪時|案發|發生時)[^。；]{0,8}(起算|計算)/.test(sent237)&&!/(知悉犯人)/.test(sent237))
         legal('法律錯誤：告訴期間自得為告訴之人知悉犯人之時起算，不是自犯罪或案發時起算（刑事訴訟法第237條）',sent,'改為知悉犯人時起6個月內','刑事訴訟法','237','告訴期間起算');
       if(/一人遲誤[^。；]{0,16}(效力及於他人|其他人也|全部失效|所有人失效)/.test(sent))
         legal('法律錯誤：得為告訴之人有數人，其一人遲誤期間者，其效力不及於他人（刑事訴訟法第237條）',sent,'改為遲誤效力不及於他人','刑事訴訟法','237','告訴期間遲誤效力');
@@ -854,27 +879,33 @@ function detectLegalContradictions(content,add){
     }
 
     // ---- Deadline direction: 內/前 is a latest limit, 後才 inverts it ----
-    if(/(告訴乃論|知悉犯人|提出告訴)/.test(sent)
-       &&clauses.some(cl=>/((知悉犯人|知悉)[^。；]{0,16}?)?(六|6)\s*個月\s*(過後|後|以後|之後)\s*(才|始|方)?\s*(可以|能夠|能|可|得)?\s*(提出告訴|提出|告訴|提告)/.test(cl)
-            &&!/(不是|並非|並未|非)[^。；]{0,10}(六|6)\s*個月\s*(過後|後|以後|之後)/.test(cl)))
+    // Clause-level with synonym normalization: 不是A，反而/而是B judges B;
+    // a denied 後才 clause (不是半年後才能…) never fires.
+    const clauses237=clauses.map(cl=>cl.replace(/半年/g,'六個月').replace(/(知道|得知|發現)犯人/g,'知悉犯人'));
+    if(/(告訴乃論|知悉犯人|提出告訴)/.test(sent237)
+       &&clauses237.some(cl=>/((知悉犯人|知悉)[^。；]{0,16}?)?(六|6)\s*個月\s*(過後|後|以後|之後)\s*(才|始|方)?\s*(可以|能夠|能|可|得)?\s*(提出告訴|提出|告訴|提告)/.test(cl)
+            &&!/(不是|並非|並未|非|不必|不用|無須|無需|不須)[^。；]{0,14}(六|6)\s*個月\s*(過後|後|以後|之後)/.test(cl)))
       legal('法律錯誤：告訴乃論之罪應自知悉犯人時起於6個月內告訴，不是6個月後才能告訴（刑事訴訟法第237條）',sent,'改為知悉犯人時起6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
-    if(/(告訴乃論|知悉犯人|提出告訴|告訴期間)/.test(content)
-       &&clauses.some(cl=>{
-          const dm=cl.match(new RegExp(`(?:滿|經過|已過|過了|逾)?\s*(${NUM})\s*(個月|月|年)[^。；]{0,16}(仍在期限內|還在期限內|仍在告訴期間|未逾期限|沒有逾|仍可告訴|還可告訴|仍可提出告訴|還可以告訴)`));
+    if(/(告訴乃論|知悉犯人|提出告訴|告訴期間)/.test(content.replace(/半年/g,'六個月'))
+       &&clauses237.some(cl=>{
+          const dm=cl.match(new RegExp(`(?:滿|經過|已過|過了|逾|超過)?\s*(${NUM})\s*(個月|月|年)[^。；]{0,16}(仍在期限內|還在期限內|仍在告訴期間|未逾期限|沒有逾|仍可告訴|還可告訴|仍可提出告訴|還可以告訴)`));
           if(!dm)return false;
           const months=dm[2]==='年'?num(dm[1])*12:num(dm[1]);
           return months!=null&&months>6&&!/(不是|並非|並未)[^。；]{0,12}(仍在|還在|仍可)/.test(cl);
         }))
       legal('法律錯誤：告訴乃論之罪應自知悉犯人時起於6個月內告訴，超過6個月即逾告訴期間（刑事訴訟法第237條）',sent,'改為知悉犯人時起6個月內提出告訴','刑事訴訟法','237','告訴期間');
-    if(/(告訴期間|六個月|6個月)[^。；]{0,16}(屆滿前|期滿前|到期前)[^。；]{0,10}(不得|不能|不可|不許)[^。；]{0,8}告訴/.test(sent))
+    if(/(告訴期間|六個月|6個月)[^。；]{0,16}(屆滿前|期滿前|到期前)[^。；]{0,10}(不得|不能|不可|不許)[^。；]{0,8}告訴/.test(sent237))
       legal('法律錯誤：告訴期間是知悉犯人起6個月內之最遲期限，期間內即可告訴（刑事訴訟法第237條）',sent,'改為6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
-    if(/(通訊交易|訪問交易|網購|收受商品|接受服務|收到商品|消費者)/.test(sent)
-       &&((/(收受商品|接受服務|收到商品|收貨|到貨|收受|收到)[^。；]{0,14}?(七|7)\s*(日|天)\s*(後|以後|之後)\s*(才|始|方)?\s*(能|可|得|解除|退貨|解約)/.test(sent))
-       ||(/(七|7)\s*(日|天)\s*(後|以後|之後)\s*才\s*(能|可|得)[^。；]{0,8}?(解除|退貨|解約)/.test(sent))
-       ||/(必須|須|需要|要)?\s*等\s*(七|7)\s*(日|天)\s*(過後|經過|後|以後|之後)[^。；]{0,8}?(才|始|方)?\s*(能|可|得)?[^。；]{0,6}?(解除|退貨|解約)/.test(sent)
-       ||/(七|7)\s*(日|天)\s*(過後|經過)[^。；]{0,8}?才(能|可|得)[^。；]{0,6}?(解除|退貨|解約)/.test(sent))
-       ||/(?:要|須|必須|需要|得)?\s*(?:等)?\s*(過了|過|經過了|經過|滿了|滿)\s*(七|7)\s*(日|天)\s*才\s*(能|可|得|可以)?\s*(行使|解除|退貨|解約|主張)/.test(sent)&&!/(不必|不用|無須|無需|不須)(等|過|經過|滿)/.test(sent))
-      legal('法律錯誤：通訊或訪問交易消費者得於收受商品或接受服務後7日內解除契約，不是7日後才能解除（消費者保護法第19條）',sent,'改為7日內解除契約','消費者保護法','19','七日期間方向');
+    // Seven-day direction, clause-level: 超過七天才可以提出 inverts the
+    // period just like 七日後才能解除; a denied clause never fires.
+    const sevenDirRe=/(收受商品|接受服務|收到商品|收貨|到貨|收受|收到)[^。；]{0,14}?(七|7)\s*(日|天)\s*(後|以後|之後)\s*(才|始|方)?\s*(能|可|得|可以|能夠)?\s*(解除|退貨|解約|行使|提出|主張|申請)/
+      .source+'|'+/(七|7)\s*(日|天)\s*(過後|後|以後|之後)\s*才\s*(能|可|得|可以|能夠)?[^。；]{0,8}?(解除|退貨|解約|行使|提出|主張|申請)/.source
+      +'|'+/(必須|須|需要|要)?\s*等\s*(七|7)\s*(日|天)\s*(過後|經過|後|以後|之後)[^。；]{0,8}?(才|始|方)?\s*(能|可|得|可以|能夠)?[^。；]{0,6}?(解除|退貨|解約|行使|提出|主張|申請)/.source
+      +'|'+/(超過|逾|滿了|滿|過了|經過了|經過)\s*(七|7)\s*(日|天)\s*(後|以後|之後)?\s*才\s*(能|可|得|可以|能夠)?\s*(行使|提出|主張|申請|解除|退貨|解約)/.source;
+    if(/(通訊交易|訪問交易|網購|網路購物|收受商品|接受服務|收到商品|消費者|解除權)/.test(sent)
+       &&clauses.some(cl=>new RegExp(sevenDirRe).test(cl)
+            &&!/(不是|並非|並未|不必|不用|無須|無需|不須|不是必須|並不是必須)[^。；]{0,16}(超過|逾|滿|過|等|七|7)/.test(cl)))
+      legal('法律錯誤：通訊或訪問交易消費者得於收受商品或接受服務後7日內解除契約，不是7日後或超過7天才能解除（消費者保護法第19條）',sent,'改為7日內解除契約','消費者保護法','19','七日期間方向');
     if(/(通訊交易|訪問交易|網購|收受商品|接受服務|收到商品|消費者)/.test(sent)
        &&/(?:必須|須|需要|要)?等到第\s*(八|8)\s*(日|天)[^。；]{0,10}(才|始|方)?[^。；]{0,6}(解除|退貨|解約|主張)|第\s*(八|8)\s*(日|天)(才|始|方)(能|可|得)?[^。；]{0,6}(解除|退貨|解約|主張)/.test(assertedFirm)
        &&!/(不必|不用|無須|無需|不須|不是必須|並不是必須)[^。；]{0,6}等到第\s*(八|8)/.test(sent))
@@ -1009,9 +1040,11 @@ function detectLegalContradictions(content,add){
 // rule-to-article alignment, not a live fetch of the official text, and the
 // note says so. Any must-fix bound to the claim vetoes support.
 function positiveLegalSupport(claim){
-  // 不是A而是B asserts B and denies A: match support on B only, so the
-  // denied correct proposition cannot lend support to a wrong B.
-  const c=String(claim).replace(/(並不是|不是|並非)[^。；]{0,48}?[，,；;]?\s*而是/g,'');
+  // 不是A，而是/反而/倒是B asserts B and denies A: match support on B
+  // only, so the denied correct proposition cannot lend support to a
+  // wrong B. Synonyms normalized for matching (半年=六個月).
+  const c=String(claim).replace(/半年/g,'六個月').replace(/(知道|得知|發現)犯人/g,'知悉犯人')
+    .replace(/(並不是|不是|並非)[^。；]{0,48}?[，,；;]?\s*(而是|反而|倒是)/g,'');
   const dateM=c.match(/(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
   const date=dateM?Number(dateM[1])*10000+Number(dateM[2])*100+Number(dateM[3]):null;
   // Notice polarity: 「沒有告知排除」is missing notice, never informed.
@@ -1058,14 +1091,19 @@ function positiveLegalSupport(claim){
     [()=>/(未休|沒休)/.test(c)&&/(特休|特別休假|日數)/.test(c)&&/(應|須|必須)[^。；]{0,14}(發給工資|給付工資|給工資)/.test(c),'勞動基準法','38','未休特別休假工資給付'],
     [()=>/(特休|特別休假)/.test(c)&&/(由勞工排定|勞工排定)/.test(c),'勞動基準法','38','特別休假期日排定'],
     [()=>/(不得|禁止|不可|不能)[^。；]{0,8}預扣[^。；]{0,12}(工資|薪資)/.test(c),'勞動基準法','26','禁止預扣工資'],
-    [()=>/知悉犯人/.test(c)&&/(六|6)\s*個月內/.test(c)&&/告訴/.test(c),'刑事訴訟法','237','告訴期間'],
+    [()=>/知悉犯人/.test(c)&&/(六|6)\s*個月內/.test(c)&&/告訴/.test(c)
+      &&!/(六|6)\s*個月\s*(過後|後|以後|之後)\s*(才|始|方)/.test(c)
+      &&!/(不是|並非|並未)[^。；]{0,16}(六|6)\s*個月內/.test(c),'刑事訴訟法','237','告訴期間'],
     [()=>/撤回告訴/.test(c)&&/第一審辯論終結前/.test(c),'刑事訴訟法','238','撤回告訴期限'],
     [()=>/(撤回告訴|撤告)/.test(c)&&/(不得|不能|不可)[^。；]{0,8}(再行告訴|再次提告|重新提告|再提告)/.test(c),'刑事訴訟法','238','撤回後再行告訴禁止'],
     [()=>/(推定無罪|無罪推定|未經[^。；]{0,12}判決確定[^。；]{0,12}無罪|有罪判決確定前)/.test(c),'刑事訴訟法','154','無罪推定'],
     [()=>deniedCustomUniversal&&!independentCustomError
       &&/(確認|須確認|仍須確認|取決於|視[^。；]{0,16}而定)/.test(c)&&/(告知|通知)/.test(c),
       '消費者保護法','19','合理例外完整條件（客製不當然排除，須確認告知與其他條件）'],
-    [()=>(/通訊交易|訪問交易|網購|網路購物/.test(c))&&/(收受商品|接受服務|收到商品)[^。；]{0,12}(七|7)\s*(日|天)內/.test(c)&&/(解除|退貨)/.test(c),'消費者保護法','19','七日解除期間'],
+    [()=>(/通訊交易|訪問交易|網購|網路購物/.test(c))&&/(收受商品|接受服務|收到商品)[^。；]{0,12}(七|7)\s*(日|天)內/.test(c)&&/(解除|退貨)/.test(c)
+      &&!/(超過|逾|滿|過了|經過)\s*(七|7)\s*(日|天)[^。；]{0,6}才/.test(c)
+      &&!/(七|7)\s*(日|天)\s*(過後|後|以後|之後)\s*才/.test(c)
+      &&!/(不是|並非|並未)[^。；]{0,16}(七|7)\s*(日|天)內/.test(c),'消費者保護法','19','七日解除期間'],
     [()=>/(客製化|客製|訂製|易腐|生鮮)/.test(c)&&informedPositive&&assertsNoSevenPositive&&!/(仍可|也可以|仍享有|享有)[^。；]{0,14}(七日|七天|7日|7天)/.test(c),'消費者保護法','19','合理例外完整條件（類別＋告知）'],
     [()=>(/(客製化|客製|訂製)/.test(c)&&informedPositive&&/(並非一律|並未一律|不一律|非一律)[^。；]{0,14}(七日|七天|7日|7天)/.test(c)),'消費者保護法','19','合理例外完整條件（類別＋告知）'],
     [()=>(/(現有|既有|標準)[^。；]{0,16}(顏色|尺寸|規格|款式)/.test(c)&&/(七日|七天|7日|7天)/.test(c)&&/(享有|適用|可以|得)[^。；]{0,14}(解除|退貨|權)/.test(c)&&!/(不適用|不得|不能|排除)[^。；]{0,14}(七日|七天|7日|7天)/.test(c)),'消費者保護法','19','客製化要件（現有規格選擇非客製）'],
