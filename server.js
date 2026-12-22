@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.11';
+const VERSION='2026-12-22.12';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -304,7 +304,7 @@ function detectLegalContradictions(content,add){
   // analysis layer must never propagate a contradiction to other articles
   // merely because they share a statute name or a keyword.
   const legal=(issue,quote,fix,law,article,element)=>
-    add('must-fix',issue,quote,fix,{law,article:String(article),articles:[{law,article:String(article)}],element});
+    add('must-fix',issue,quote,fix,{law,article:String(article),articles:[{law,article:String(article)}],element,source:'element-rule'});
 
   for(const sent of ss){
     const negated=/(不是|並非|並未|非一律|不一律|不代表|不當然|不一定|不得|禁止|不可|不能|不應|沒有|未必|推定無罪|無罪推定|不構成|未經判決)/.test(sent);
@@ -618,8 +618,12 @@ function buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verif
   const realEstateContext=/(不動產|房地產|土地|房屋買賣|房產|抵押權|地上權)/.test(content);
   for(const l of relevantLaws){
     if(rules.length>=10)break;
+    if((l.score||0)<8)continue;
     if(marriageContext&&!realEstateContext&&l.law==='民法'&&String(l.article)==='758')continue;
+    if(marriageContext&&!/離婚/.test(content)&&l.law==='民法'&&String(l.article)==='1050')continue;
     if(l.law==='勞動基準法'&&String(l.article)==='83'&&!/勞資會議/.test(content))continue;
+    if(l.law==='涉外民事法律適用法'&&!/(涉外|外國|外籍)/.test(content))continue;
+    if(l.law==='勞動事件法'&&!/(訴訟|法院|起訴|調解)/.test(content))continue;
     pushRule(l.law,l.article,l.title,l.summary,l.officialUrl,'關鍵字候選');
   }
   const must=findings.filter(f=>f.level==='must-fix');
@@ -702,7 +706,7 @@ while((m=re.exec(content))){
 const beforeRaw=content.slice(Math.max(0,m.index-24),m.index); const before=beforeRaw.split(/[。；]/).pop();
 const after=content.slice(m.index+m[0].length,m.index+m[0].length+16).split(/[。；]/)[0]; if(/(不得|禁止|不應|不可)$/.test(before.trimEnd())||/(不得|禁止|不應)/.test(before)||/(並非|並未|非一律|不一律|不是一律|不當然)/.test(before+m[0])||/^(是|屬)?(違法的|違法|不合法|不被允許)/.test(after.trim())) continue;
 const trapRefs=[...trap.law.matchAll(/(民法|勞動基準法|刑事訴訟法|消費者保護法|刑法|租賃住宅市場發展及管理條例|性別平等工作法|就業服務法|個人資料保護法|食品安全衛生管理法|跟蹤騷擾防制法|涉外民事法律適用法)第([0-9]+(?:-[0-9]+)?)條/g)].map(x=>({law:x[1],article:x[2]}));
-add('must-fix',trap.issue+'（'+trap.law+'）',m[0],'依官方條文修正，附 law.moj.gov.tw 連結',trapRefs.length?{law:trapRefs[0].law,article:trapRefs[0].article,articles:trapRefs,element:trap.issue}:undefined); break;
+add('must-fix',trap.issue+'（'+trap.law+'）',m[0],'依官方條文修正，附 law.moj.gov.tw 連結',trapRefs.length?{law:trapRefs[0].law,article:trapRefs[0].article,articles:trapRefs,element:trap.issue,source:'trap'}:{source:'trap'}); break;
 }
 }
 const citations=findLawCitations(content); const relevantLaws=findRelevantLaws(content,preset);
@@ -721,7 +725,8 @@ if(factCheck) verification=await verifyClaims(claims,preset,citations); for(cons
 const checkable=claims.filter(c=>c.checkable).length;
 const completed=verification.filter(v=>v.verdict!=='not_processed').length; const coverage=checkable?Math.min(100,Math.round(completed/checkable*100)):0;
 // Dedupe near-identical must-fix (rule + trap same article)
-for(let i=findings.length-1;i>=0;i--){if(findings[i].level!=='must-fix')continue;const a=findings[i].issue.replace(/^法律錯誤：/,'');for(let j=0;j<i;j++){if(findings[j].level!=='must-fix')continue;const b=findings[j].issue.replace(/^法律錯誤：/,'');const refA=findings[i].law&&findings[i].article?findings[i].law+'第'+findings[i].article+'條':(a.match(/(?:民法|勞動基準法|刑事訴訟法|消費者保護法|刑法)第[0-9-]+條/)||[])[0],refB=findings[j].law&&findings[j].article?findings[j].law+'第'+findings[j].article+'條':(b.match(/(?:民法|勞動基準法|刑事訴訟法|消費者保護法|刑法)第[0-9-]+條/)||[])[0];const artA=refA,artB=refB;const grams=x=>new Set([...x].slice(0,-1).map((c,k)=>c+x[k+1]));const ga=grams(a),gb=grams(b);const sim=[...ga].filter(g=>gb.has(g)).length/Math.max(1,Math.min(ga.size,gb.size));if(a===b||(artA&&artA===artB&&sim>0.82&&!(findings[i].element&&findings[j].element&&findings[i].element!==findings[j].element))){findings.splice(i,1);break;}}}
+for(let i=findings.length-1;i>=0;i--){if(findings[i].level!=='must-fix')continue;
+if(findings[i].source==='trap'&&findings[i].law&&findings.some((f,j)=>j!==i&&f.level==='must-fix'&&f.source==='element-rule'&&f.law===findings[i].law&&String(f.article)===String(findings[i].article))){findings.splice(i,1);continue;}const a=findings[i].issue.replace(/^法律錯誤：/,'');for(let j=0;j<i;j++){if(findings[j].level!=='must-fix')continue;const b=findings[j].issue.replace(/^法律錯誤：/,'');const refA=findings[i].law&&findings[i].article?findings[i].law+'第'+findings[i].article+'條':(a.match(/(?:民法|勞動基準法|刑事訴訟法|消費者保護法|刑法)第[0-9-]+條/)||[])[0],refB=findings[j].law&&findings[j].article?findings[j].law+'第'+findings[j].article+'條':(b.match(/(?:民法|勞動基準法|刑事訴訟法|消費者保護法|刑法)第[0-9-]+條/)||[])[0];const artA=refA,artB=refB;const grams=x=>new Set([...x].slice(0,-1).map((c,k)=>c+x[k+1]));const ga=grams(a),gb=grams(b);const sim=[...ga].filter(g=>gb.has(g)).length/Math.max(1,Math.min(ga.size,gb.size));if(a===b||(artA&&artA===artB&&sim>0.82&&!(findings[i].element&&findings[j].element&&findings[i].element!==findings[j].element))){findings.splice(i,1);break;}}}
 const must=findings.filter(f=>f.level==='must-fix');
 const nice=findings.filter(f=>f.level==='nice-to-have');
 // Bind every finding back to the exact claim(s) it came from.
