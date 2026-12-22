@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.6';
+const VERSION='2026-12-22.7';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -286,32 +286,32 @@ function detectLegalContradictions(content,add){
   const ss=sentences(content);
   const num=x=>/^\d+$/.test(x)?parseInt(x,10):cnToNum(x);
   for(const sent of ss){
-    const negated=/(不是|並非|不代表|不當然|不一定|不得|禁止|不可|不能|不應|沒有|未必|推定無罪|無罪推定)/.test(sent);
+    const negated=/(不是|並非|並未|非一律|不一律|不代表|不當然|不一定|不得|禁止|不可|不能|不應|沒有|未必|推定無罪|無罪推定|不構成|未經判決)/.test(sent);
     // Adult age: Taiwan Civil Code art.12, 18. Skip foreign/historical/other-age contexts.
     if(/(成年|成人)/.test(sent)&&!/(外國|日本|韓國|美國|英國|舊法|修法前|2023年以前|結婚年齡|投票年齡|飲酒年齡|駕駛年齡|刑事責任年齡)/.test(sent)){
-      const m=sent.match(/(?:滿|年滿|達到|到|是|為|須|要)?\s*([0-9]{1,2}|[一二三四五六七八九十]{1,4})\s*歲[^。；]{0,10}(?:才)?(?:成年|成人)|(?:成年|成人)[^。；]{0,10}([0-9]{1,2}|[一二三四五六七八九十]{1,4})\s*歲/);
+      const m=sent.match(/(?:滿|年滿|達到|到|是|為|須|要)?\s*(?<![0-9])([0-9]{1,2}|[一二三四五六七八九十]{1,4})(?![0-9])\s*歲[^。；]{0,10}?(?:才)?(?:成年|成人)|(?:成年|成人)[^。；0-9]{0,10}?(?<![0-9])([0-9]{1,2}|[一二三四五六七八九十]{1,4})(?![0-9])\s*歲/);
       const v=m?num(m[1]||m[2]):null;
       if(v!=null&&v!==18&&!negated)add('must-fix',`法律錯誤：台灣滿18歲為成年，不是${v}歲（民法第12條）`,sent,'改為滿18歲成年，並附官方條文連結');
     }
     // Normal working hours: LSA art.30, 8/day 40/week. Skip flexible-hours schemes.
-    if(/(正常工時|每日工時|每天工時|一日工時|每週工時|每星期工時|一週工時)/.test(sent)&&!/(變形工時|彈性工時|四週|八週|二週)/.test(sent)){
-      const d=sent.match(/(?:每日|每天|一日|正常工時)[^。；]{0,16}?([0-9]{1,2}|[一二三四五六七八九十]{1,4})\s*(?:個)?小時/);
-      const w=sent.match(/(?:每週|每星期|一週)[^。；]{0,20}?([0-9]{1,3}|[一二三四五六七八九十百]{1,6})\s*(?:個)?小時/)||sent.match(/正常工時\s*([0-9]{1,3}|[一二三四五六七八九十百]{1,6})\s*(?:個)?小時/);
+    if(/(正常工時|正常上班時間|正常工作時間|法定工時|每日工時|每天工時|一日工時|每週工時|每星期工時|一週工時)/.test(sent)&&!/(變形工時|彈性工時|四週|八週|二週)/.test(sent)){
+      const d=sent.match(/(?:每日|每天|一日|一天|正常工時|正常上班時間|正常工作時間)[^。；0-9]{0,16}?(?<![0-9])([0-9]{1,2}|[一二三四五六七八九十]{1,4})(?![0-9])\s*(?:個)?小時/);
+      const w=sent.match(/(?:每週|每星期|一週|一星期)[^。；0-9]{0,20}?(?<![0-9])([0-9]{1,3}|[一二三四五六七八九十百]{1,6})(?![0-9])\s*(?:個)?小時/)||sent.match(/正常工時\s*(?<![0-9])([0-9]{1,3}|[一二三四五六七八九十百]{1,6})(?![0-9])\s*(?:個)?小時/);
       const dv=d?num(d[1]):null, wv=w?num(w[1]):null;
       // A single "正常工時X小時" with X>12 is weekly; X<=12 daily.
       if(dv!=null&&dv!==8&&dv<=12&&!negated)add('must-fix',`法律錯誤：正常工時每日不得超過8小時，不是${dv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
       if(wv!=null&&wv!==40&&wv>12&&!negated)add('must-fix',`法律錯誤：正常工時每週不得超過40小時，不是${wv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
     }
     // Withholding wages: LSA art.26 prohibits advance deduction as penalty/compensation.
-    if(/(預扣|先扣|事先扣除|預先扣除)[^。；]{0,8}(工資|薪資|薪水)/.test(sent)&&!/(不得|禁止|不可|不能|不應|違法)/.test(sent)
+    if(/(預扣|預先扣|先扣|事先扣除|預先扣除|扣薪|扣工資)[^。；]{0,8}(工資|薪資|薪水|薪)?/.test(sent)&&/(預扣|預先扣|先扣|事先扣除|預先扣除|扣薪|扣工資)/.test(sent)&&!/(不得|禁止|不可|不能|不應|違法|依法扣繳|扣繳|所得稅|勞保|健保|勞退)/.test(sent)
        &&/(雇主|公司|可以|得|合法|有權|作為|當作|違約金|賠償|保證金|罰款|扣款)/.test(sent))
       add('must-fix','法律錯誤：雇主不得預扣勞工工資作為違約金或賠償費用（勞動基準法第26條）',sent,'刪除預扣工資敘述；損害賠償應另循合法途徑');
     // Presumption of innocence.
-    if(!negated&&/(提出刑事告訴|提告|被起訴|遭到起訴|被檢察官起訴|成為被告|被列為被告)[^。；]{0,16}(立即|馬上|就|即|一定|當然|確定)?[^。；]{0,6}(有罪|成立犯罪|是罪犯)/.test(sent))
-      add('must-fix','法律錯誤：提出告訴或起訴不代表有罪，判決確定前推定無罪（刑事訴訟法第154條）',sent,'改為須經法院審理判決確定，判決前推定無罪');
+    if(!negated&&/(報警|提出刑事告訴|提出告訴|提告|被起訴|遭到起訴|被檢察官起訴|成為被告|被列為被告)[^。；]{0,16}?(自動|立即|馬上|就|即|一定|當然|確定|直接)?[^。；]{0,6}?(有罪|成立犯罪|構成犯罪|是罪犯|犯罪成立)/.test(sent))
+      add('must-fix','法律錯誤：提出告訴或起訴不代表有罪，有罪判決確定前推定無罪（刑事訴訟法第154條）',sent,'改為須經法院審理判決確定，判決前推定無罪');
     // Physical-store 7-day return: CPA art.19 is distance/off-premises sales.
     if(/(實體店|實體門市|店面|門市|現場購買|到店購買)/.test(sent)&&/(七日|七天|7日|7天)/.test(sent)&&/(退貨|解約|解除契約|退款)/.test(sent)
-       &&!/(不當然|不適用|未必|不一定|沒有|不得主張|自願|店家政策|業者承諾|優於|另有約定|通訊交易|訪問交易)/.test(sent))
+       &&!negated&&!/(並非一律|並未一律|非一律|不一律|不當然|不適用|未必|不一定|沒有|不得主張|自願|店家政策|業者承諾|優於|另有約定|通訊交易|訪問交易)/.test(sent))
       add('must-fix','法律錯誤：七日解除權原則適用通訊或訪問交易，實體店購買不當然適用（消費者保護法第19條）',sent,'區分通訊／訪問交易與實體店購買，並註明法定例外與店家自願政策');
     // Inherited debt limited to estate.
     if(/(繼承人|繼承)[^。；]{0,20}(自己|個人|全部)財產[^。；]{0,14}(清償|償還|負責)[^。；]{0,10}(全部|所有)?債務/.test(sent)&&!negated)
@@ -351,8 +351,8 @@ detectLegalContradictions(content,add);
 for(const trap of LAW_DATA.traps){
 const re=new RegExp(trap.pattern,'g'); let m;
 while((m=re.exec(content))){
-const before=content.slice(Math.max(0,m.index-8),m.index);
-if(/(不得|禁止|不應|不可)$/.test(before.trimEnd())||/(不得|禁止|不應)/.test(before)) continue;
+const beforeRaw=content.slice(Math.max(0,m.index-24),m.index); const before=beforeRaw.split(/[。；]/).pop();
+if(/(不得|禁止|不應|不可)$/.test(before.trimEnd())||/(不得|禁止|不應)/.test(before)||/(並非|並未|非一律|不一律|不是一律|不當然)/.test(before+m[0])) continue;
 add('must-fix',trap.issue+'（'+trap.law+'）',m[0],'依官方條文修正，附 law.moj.gov.tw 連結'); break;
 }
 }
@@ -371,6 +371,8 @@ let verification=[];
 if(factCheck) verification=await verifyClaims(claims,preset,citations); for(const u of urls.filter(u=>!/creativecommons|license|授權/i.test(u)).slice(0,3)){const page=await fetchText(u,5000); const txt=stripHtml(page.text); const MAP={'行星':'planet','冥王星':'pluto','矮行星':'dwarf','太陽系':'solar','月相':'moon','月食':'lunar eclipse','蒸發':'evaporation','水循環':'water cycle','地球':'earth','火星':'mars','衛星':'moon','金星':'venus','水星':'mercury','最熱':'hottest','月球':'moon','木星':'jupiter','最小':'smallest','最大':'largest'}; const NUM={'一':['one','1'],'二':['two','2'],'兩':['two','2'],'三':['three','3'],'四':['four','4'],'五':['five','5'],'六':['six','6'],'七':['seven','7'],'八':['eight','8'],'九':['nine','9'],'十':['ten','10']}; const sents=txt.split(/(?<=[.!?])\s+/); for(const v of verification){if(v.support==='supported')continue; const mapped=[...new Set(Object.keys(MAP).filter(k=>v.claim.includes(k)).map(k=>MAP[k]))]; const nums=[...new Set([...v.claim].filter(ch=>NUM[ch]).flatMap(ch=>NUM[ch]))]; const digitNums=(v.claim.match(/\d+/g)||[]); const evidence=sents.find(sent=>{const low=sent.toLowerCase(); const hits=mapped.filter(t=>low.includes(t)).length; const numOk=(!nums.length&&!digitNums.length)||nums.some(n=>new RegExp('\\b'+n+'\\b').test(low))||digitNums.some(n=>low.includes(n)); return sent.length<=400&&hits>=2&&numOk;}); if(page.ok){const contra=/水星[^。；]{0,16}(最熱|比金星[^。；]{0,8}熱)|木星[^。；]{0,16}(最小|體積墊底|體積最小|墊底)|(?:體積墊底|體積最小|最小)[^。；]{0,12}木星|水星[^。；]{0,24}176\s*個?地球日|火星[^。；]{0,8}(三顆|3顆)衛星|九大行星|太陽系有九顆|台北101[^。；]{0,24}市府路\s*145\s*號|(?:北半球)?夏季[^。；]{0,24}(?:離|距離)太陽(?:更|較|最)?近|膽囊[^。；，、]{0,6}(製造|產生|分泌)膽汁|肝臟[^。；，、]{0,4}只(?:負責)?儲存膽汁/.test(v.claim)||(/月相[^。；]{0,24}地球的?影子[^。；]{0,16}造成/.test(v.claim)&&!/不是|並非/.test(v.claim)); if(v.support==='contradicted'||contra){v.verdict='contradicted';v.support='contradicted';v.sources=[{title:u,url:u,host:new URL(u).hostname,official:OFFICIAL_RE.test(new URL(u).hostname)}];v.note='附上來源與主張矛盾';if(evidence)v.evidenceQuote=evidence.trim().slice(0,300);}else if(evidence){v.verdict='official_candidate_found';v.support='supported';v.sources=[{title:u,url:u,host:new URL(u).hostname,official:OFFICIAL_RE.test(new URL(u).hostname)}];v.evidenceQuote=evidence.trim().slice(0,300);v.note='附上來源同句證據支持主張';}else if(!v.sources||!v.sources.length){v.note='附上來源已讀取，但無同句證據支持主張，不列為支持';}}}}
 const checkable=claims.filter(c=>c.checkable).length;
 const completed=verification.filter(v=>v.verdict!=='not_processed').length; const coverage=checkable?Math.min(100,Math.round(completed/checkable*100)):0;
+// Dedupe near-identical must-fix (rule + trap same article)
+for(let i=findings.length-1;i>=0;i--){if(findings[i].level!=='must-fix')continue;const a=findings[i].issue.replace(/^法律錯誤：/,'');for(let j=0;j<i;j++){if(findings[j].level!=='must-fix')continue;const b=findings[j].issue.replace(/^法律錯誤：/,'');const artA=(a.match(/第[0-9-]+條/)||[])[0],artB=(b.match(/第[0-9-]+條/)||[])[0];const grams=x=>new Set([...x].slice(0,-1).map((c,k)=>c+x[k+1]));const ga=grams(a),gb=grams(b);const sim=[...ga].filter(g=>gb.has(g)).length/Math.max(1,Math.min(ga.size,gb.size));if(a===b||a.includes(b)||b.includes(a)||(artA&&artA===artB&&sim>0.45)){findings.splice(i,1);break;}}}
 const must=findings.filter(f=>f.level==='must-fix');
 const nice=findings.filter(f=>f.level==='nice-to-have');
 let score=Math.max(0,100-must.length*18-nice.length*3);
