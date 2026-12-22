@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.21';
+const VERSION='2026-12-22.22';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -723,6 +723,24 @@ function detectLegalContradictions(content,add){
       legal('法律錯誤：依消費者要求之客製化給付等合理例外情事，經企業經營者告知排除後，不適用七日解除權（消費者保護法第19條、通訊交易解除權合理例外情事適用準則第2條）',sent,'改為經告知排除後不適用七日解除權；未告知者仍可主張','消費者保護法','19','合理例外完整條件（類別＋告知）');
     if(exceptionCat&&assertsNoSeven&&notInformed)
       legal('法律錯誤：合理例外須經企業經營者告知消費者將排除解除權；未告知時消費者仍可主張七日解除權（消費者保護法第19條、合理例外準則第2條）',sent,'補上告知要件：未告知不得排除七日解除權','消費者保護法','19','合理例外完整條件（類別＋告知）');
+    // Compound conclusion: a correct premise (未告知不能只因客製化排除)
+    // must not lend support to a wrong 因此-conclusion that drops the notice
+    // element. The conclusion clause often repeats neither 客製 nor 七日
+    // (「店家不須告知就可一律拒絕解除契約」), so judge it against the
+    // whole-content context, with polarity guards for correct negations
+    // (不能不告知就拒絕 / 並非不須告知即可拒絕 / …是錯誤的).
+    const refuseNoNotice=
+      /(不須|不必|無須|無需|不需|不用|毋須|未經|未|沒有|沒|不)[^。；]{0,6}告知[^。；]{0,24}(拒絕|排除|不適用)[^。；]{0,16}(解除|退貨|解約|七日|七天|權)/.test(sent)
+      ||/(拒絕|排除)[^。；]{0,16}(解除|退貨|解約)[^。；]{0,16}(不須|不必|無須|無需|不需|不用|毋須)[^。；]{0,6}告知/.test(sent)
+      ||/告知[^。；]{0,8}(不是|並非|非)(必要|要件|前提)[^。；]{0,20}(拒絕|排除)[^。；]{0,16}(解除|退貨|解約)/.test(sent);
+    const refuseNoNoticeGuard=
+      /(並非|不是|並未)[^。；]{0,12}(不須|不必|無須|無需|不需|不用|毋須)[^。；]{0,6}告知/.test(sent)
+      ||/(不能|不得|不可|不應|無法)[^。；]{0,12}(不告知|未告知|沒有告知|沒告知)[^。；]{0,16}(拒絕|排除)/.test(sent)
+      ||/(未告知|沒有告知|沒告知|不告知)[^。；]{0,10}(不得|不能|不可|不應|無法)[^。；]{0,10}(拒絕|排除)/.test(sent)
+      ||/(拒絕|排除)[^。；]{0,20}(是錯誤|錯誤的|不合法|違法|不成立|無效)/.test(sent);
+    if(refuseNoNotice&&!refuseNoNoticeGuard
+       &&(/(客製|訂製|合理例外|通訊交易|訪問交易|網購|網路購物|七日|七天|解除權)/.test(content)||/一律/.test(sent)))
+      legal('法律錯誤：合理例外須經企業經營者告知消費者將排除解除權，未告知不得僅因客製化等類別一律拒絕解除契約；店家不須告知即可拒絕之結論不成立（消費者保護法第19條、通訊交易解除權合理例外情事適用準則第2條）',sent,'改為未告知時消費者仍可主張七日解除權，店家不得一律拒絕解除契約','消費者保護法','19','合理例外完整條件（類別＋告知）');
     // Day-N conclusion after a correct 7-day premise.
     const dayN=sent.match(/(?:收受|收到|到貨|接受服務)[^。；]{0,12}?第\s*([0-9]+|[一二三四五六七八九十]+)\s*(?:日|天)[^。；]{0,16}?(仍可|也可以|可以|得|能|享有)[^。；]{0,14}(解除|退貨|解約)/);
     if(dayN&&num(dayN[1])>7&&!notInformed&&!/(店家|業者|自願|優於|政策|承諾|約定|瑕疵)/.test(sent))
