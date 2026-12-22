@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.8';
+const VERSION='2026-12-22.9';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -303,11 +303,11 @@ function detectLegalContradictions(content,add){
       if(wv!=null&&wv!==40&&wv>12&&!negated)add('must-fix',`法律錯誤：正常工時每週不得超過40小時，不是${wv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條');
     }
     // Withholding wages: LSA art.26 prohibits advance deduction as penalty/compensation.
-    if(/(預扣|預先扣|先扣|事先扣除|預先扣除|扣薪|扣工資)[^。；]{0,8}(工資|薪資|薪水|薪)?/.test(sent)&&/(預扣|預先扣|先扣|事先扣除|預先扣除|扣薪|扣工資)/.test(sent)&&!/(不得|禁止|不可|不能|不應|違法|依法扣繳|扣繳|所得稅|勞保|健保|勞退)/.test(sent)
+    if(/(預扣|預先扣|先扣|事先扣除|預先扣除|事先[^。；]{0,6}扣除|預先[^。；]{0,6}扣除|從(工資|薪資|薪水)[^。；]{0,4}扣除|扣薪|扣工資)[^。；]{0,8}(工資|薪資|薪水|薪)?/.test(sent)&&/(預扣|預先扣|先扣|事先扣除|預先扣除|事先[^。；]{0,6}扣除|預先[^。；]{0,6}扣除|從(工資|薪資|薪水)[^。；]{0,4}扣除|扣薪|扣工資)/.test(sent)&&!/(不得|禁止|不可|不能|不應|違法|依法扣繳|扣繳|所得稅|勞保|健保|勞退)/.test(sent)
        &&/(雇主|公司|可以|得|合法|有權|作為|當作|違約金|賠償|保證金|罰款|扣款)/.test(sent))
       add('must-fix','法律錯誤：雇主不得預扣勞工工資作為違約金或賠償費用（勞動基準法第26條）',sent,'刪除預扣工資敘述；損害賠償應另循合法途徑');
     // Presumption of innocence.
-    if(!negated&&/(報警|提出刑事告訴|提出告訴|提告|被起訴|遭到起訴|被檢察官起訴|成為被告|被列為被告)[^。；]{0,16}?(自動|立即|馬上|就|即|一定|當然|確定|直接)?[^。；]{0,6}?(有罪|成立犯罪|構成犯罪|是罪犯|犯罪成立)/.test(sent))
+    if(!negated&&/(報警|提出刑事告訴|提出告訴|提告|被起訴|遭到起訴|被檢察官起訴|檢察官起訴|檢方起訴|起訴後|成為被告|被列為被告|列為被告)[^。；]{0,16}?(自動|立即|馬上|就|即|一定|當然|確定|直接)?[^。；]{0,6}?(有罪|成立犯罪|構成犯罪|是罪犯|犯罪成立)/.test(sent))
       add('must-fix','法律錯誤：提出告訴或起訴不代表有罪，有罪判決確定前推定無罪（刑事訴訟法第154條）',sent,'改為須經法院審理判決確定，判決前推定無罪');
     // Physical-store 7-day return: CPA art.19 is distance/off-premises sales.
     if(/(實體店|實體門市|店面|門市|現場購買|到店購買)/.test(sent)&&/(七日|七天|7日|7天)/.test(sent)&&/(退貨|解約|解除契約|退款)/.test(sent)
@@ -411,7 +411,7 @@ for(const trap of LAW_DATA.traps){
 const re=new RegExp(trap.pattern,'g'); let m;
 while((m=re.exec(content))){
 const beforeRaw=content.slice(Math.max(0,m.index-24),m.index); const before=beforeRaw.split(/[。；]/).pop();
-if(/(不得|禁止|不應|不可)$/.test(before.trimEnd())||/(不得|禁止|不應)/.test(before)||/(並非|並未|非一律|不一律|不是一律|不當然)/.test(before+m[0])) continue;
+const after=content.slice(m.index+m[0].length,m.index+m[0].length+16).split(/[。；]/)[0]; if(/(不得|禁止|不應|不可)$/.test(before.trimEnd())||/(不得|禁止|不應)/.test(before)||/(並非|並未|非一律|不一律|不是一律|不當然)/.test(before+m[0])||/^(是|屬)?(違法的|違法|不合法|不被允許)/.test(after.trim())) continue;
 add('must-fix',trap.issue+'（'+trap.law+'）',m[0],'依官方條文修正，附 law.moj.gov.tw 連結'); break;
 }
 }
