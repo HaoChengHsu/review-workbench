@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.26';
+const VERSION='2026-12-22.27';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -405,11 +405,33 @@ function detectLegalContradictions(content,add){
   // Every legal finding carries an exact law/article/element binding. The
   // analysis layer must never propagate a contradiction to other articles
   // merely because they share a statute name or a keyword.
-  const legal=(issue,quote,fix,law,article,element)=>
-    add('must-fix',issue,quote,fix,{law,article:String(article),articles:[{law,article:String(article)}],element,source:'element-rule'});
+  const legal=(issue,quote,fix,law,article,element)=>{
+    // Negation scope: 並不是/不是必須/不代表 negates the proposition that
+    // follows, so a correct denial must not be blocked for containing the
+    // denied words. Exceptions: denying a real requirement (不是必須登記)
+    // or denying a prohibition (不代表不得…) is itself the error.
+    const segs=String(quote).split(/[，,；;]?\s*(?:因此|所以|然而|不過|可是|但是|(?<!不)但(?!書)|卻)\s*/).map(x=>x.trim()).filter(Boolean);
+    const target=segs.length?segs[segs.length-1]:String(quote);
+    if(/(並不是|並非|不是必須|並不是必須|不代表|並不代表|不等於|並不等於)/.test(target)
+       &&!/(不是必須|並不是必須)[^。；]{0,12}(登記|書面|證人|告知|通知|保存|給付|發給|同意|提出告訴|撤回)/.test(target)
+       &&!/(不代表|並不代表|不等於|並不等於)[^。；]{0,12}(不得|不能|不可|無須|無需|不必|不須|不用)/.test(target)
+       &&!/(並不是|並非)[^。；]{0,8}(不能|不得|不可|無法)/.test(target))return;
+    // Quote only the erroneous subclause: for a compound sentence the
+    // conclusion segment, not the correct premise that precedes it.
+    let q=String(quote);
+    if(segs.length>1&&segs[segs.length-1].length>=4)q=segs[segs.length-1].replace(/[。！？!?]?$/,'')+'。';
+    const cls=q.split(/[，,；;]/).map(x=>x.trim()).filter(x=>x.length>=4);
+    if(cls.length>1){
+      const score=cl=>(/(不是必須|並不是必須)[^，；]{0,10}(登記|書面|證人|告知)/.test(cl)?3:0)+['不是必須','並不是必須','不必','不用','不須','無須','無需','仍可','還可','可以','即可','就能','一律','合法','成立','生效','享有','拒絕','排除','已成年','有罪'].filter(w=>cl.includes(w)).length
+        -['並不是','不代表','並不代表','不得','不能','不可'].filter(w=>cl.includes(w)).length;
+      const best=cls.reduce((a,b)=>score(b)>=score(a)?b:a,cls[0]);
+      if(score(best)>0)q=best.replace(/[。！？!?]?$/,'')+'。';
+    }
+    add('must-fix',issue,q,fix,{law,article:String(article),articles:[{law,article:String(article)}],element,source:'element-rule'});
+  };
 
   for(const sent of ss){
-    const negated=/(不是|並非|並未|非一律|不一律|不代表|不當然|不一定|不得|禁止|不可|不能|不應|沒有|未必|推定無罪|無罪推定|不構成|未經判決)/.test(sent);
+    const negated=/(並不是|不是必須|並不代表|不是|並非|並未|非一律|不一律|不代表|不當然|不一定|不得|禁止|不可|不能|不應|沒有|未必|推定無罪|無罪推定|不構成|未經判決)/.test(sent);
     const clauses=sent.split(/[，,；;、]/).map(x=>x.trim()).filter(Boolean);
     const foreignAge=/(外國|日本|韓國|美國|英國|投票年齡|飲酒年齡|駕駛年齡|刑事責任年齡)/.test(sent);
     // Temporal applicability: Civil Code art.12 threshold was 20 before
@@ -450,7 +472,7 @@ function detectLegalContradictions(content,add){
         // Adult / non-adult assertions (positive and negated).
         const negAdult=/(非成年人|未成年人|不是成年人|尚未成年|還未成年|不算成年|不是成年|並非成年)/.test(clause)
           &&!/(不是|並非|並未)未成年/.test(clause);
-        const posAdult=!negAdult&&!/(不是|並非|尚未|還未|未)成年/.test(clause)&&/(是成年人|已經成年|已成年|也成年|就算成年|算是成年|屬於成年人|為成年人|是成年|成年了)/.test(clause);
+        const posAdult=!negAdult&&!/(並不是|不是|並非|尚未|還未|未)[^。；]{0,6}成年/.test(clause)&&/(是成年人|已經成年|已成年|也成年|就算成年|算是成年|屬於成年人|為成年人|是成年|成年了)/.test(clause);
         if(posAdult&&lo<18&&tv==null)
           legal(`法律錯誤：滿18歲才成年，${prefix}${age}歲尚未成年（民法第12條）`,sent,'改為未滿18歲為未成年人','民法','12','成年身分');
         if(negAdult&&subset(18,Infinity))
@@ -481,8 +503,8 @@ function detectLegalContradictions(content,add){
 
     // ---- Civil Code art.982: written + 2+ witnesses signing + registration ----
     if(/(結婚|婚姻|婚宴|婚禮|宴客)/.test(sent)&&!/(外國|涉外|舉行地法|本國法)/.test(sent)){
-      const regGuard=/(仍須|必須|應向|須向|應辦|須辦|不能免|不得免|不可免|無法免|不免|仍應|仍要|還要)[^。；]{0,10}登記|登記[^。；]{0,8}(不可少|必要|才成立|始成立|才生效|始生效)/.test(sent);
-      const noReg=/(免登記|不用登記|無須登記|無需登記|不必登記|不須登記|不必辦[^。；]{0,6}登記|不用辦[^。；]{0,6}登記|無須辦[^。；]{0,6}登記|不用去[^。；]{0,10}登記|不必去[^。；]{0,10}登記|無須去[^。；]{0,10}登記|不用到[^。；]{0,10}登記|不辦登記|未登記[^。；]{0,12}(仍|也|一樣|照樣)[^。；]{0,8}(成立|生效|合法|有效)|登記[^。；]{0,8}(只是形式|不影響成立|不影響效力|可有可無))/.test(sent);
+      const regGuard=/(仍須|(?<!不是)必須|應向|須向|應辦|須辦|不能免|不得免|不可免|無法免|不免|仍應|仍要|還要)[^。；]{0,10}登記|登記[^。；]{0,8}(不可少|必要|才成立|始成立|才生效|始生效)/.test(sent);
+      const noReg=/((並不是必須|不是必須|不必須)[^。；]{0,10}登記|免登記|不用登記|無須登記|無需登記|不必登記|不須登記|不必辦[^。；]{0,6}登記|不用辦[^。；]{0,6}登記|無須辦[^。；]{0,6}登記|不用去[^。；]{0,10}登記|不必去[^。；]{0,10}登記|無須去[^。；]{0,10}登記|不用到[^。；]{0,10}登記|不辦登記|未登記[^。；]{0,12}(仍|也|一樣|照樣)[^。；]{0,8}(成立|生效|合法|有效)|登記[^。；]{0,8}(只是形式|不影響成立|不影響效力|可有可無))/.test(sent);
       const ceremonyOnly=/(婚宴|婚禮|儀式|宴客|公開儀式|同居|證人簽名|證人簽字|有證人)[^。；]{0,24}(即可生效|就能生效|便能生效|就生效|即生效|即可成立|就能成立|就成立|即成立|就算結婚|就是結婚|婚姻成立|結婚成立)/.test(sent);
       if(!regGuard&&(noReg||ceremonyOnly))
         legal('法律錯誤：結婚須書面、二人以上證人簽名並向戶政機關登記，宴客、儀式或證人簽名不能免登記（民法第982條）',sent,'補上書面、二人以上證人簽名與戶政登記三要件','民法','982','結婚登記要件');
@@ -715,7 +737,7 @@ function detectLegalContradictions(content,add){
     const exceptionCat=!nonCustom&&/(客製化|客製|訂製|易腐|生鮮|報紙|期刊|雜誌|已拆封[^。；]{0,8}(影音|軟體|衛生)|個人衛生用品)/.test(sent);
     const assertsSeven=(/(仍可|也可以|仍享有|(?<!不)享有|(?<!不)適用|可以|(?<!不)得|(?<!不)能)[^。；]{0,14}(七日|七天|7日|7天)[^。；]{0,12}(解除|退貨|解約|權)/.test(sent)
       ||/(七日|七天|7日|7天)[^。；]{0,10}(解除權|退貨權)[^。；]{0,10}(仍適用|仍享有|不受影響|不排除)/.test(sent))
-      &&!/(不一定|未必|不當然|並非一律|不一律)/.test(sent);
+      &&!/(不一定|未必|不當然|並非一律|不一律|並不是[^。；]{0,16}(一律|仍|享有|適用)|並非[^。；]{0,16}(一律|仍|享有|適用))/.test(sent);
     // 「不能僅因是客製品就認定一定排除」negates the exclusion itself; the
     // excluded right need not be repeated after 排除.
     const negatedExclusion=/(不能|不得|不可|無法|不應)(僅|只|單|光)?(因|憑|以)[^。；]{0,24}(排除|拒絕)/.test(sent)
@@ -1081,11 +1103,12 @@ function buildLegalAnalysis(content,preset,citations,relevantLaws,findings,verif
     pushRule(l.law,l.article,l.title,l.summary,l.officialUrl,'關鍵字候選');
   }
   // Same law/article/element from segment + full-sentence passes is one
-// finding; keep the longest quote so claim binding stays complete.
+// finding; keep the shortest quote, i.e. the erroneous subclause itself,
+// not the whole sentence with its correct premise.
 for(let i=findings.length-1;i>=0;i--){const f=findings[i];if(f.level!=='must-fix'||!f.law||!f.article||!f.element)continue;
   const dup=findings.findIndex((g,j)=>j!==i&&g.level==='must-fix'&&g.law===f.law&&String(g.article)===String(f.article)&&g.element===f.element);
   if(dup>=0){const g=findings[dup];
-    if(String(f.quote||'').length>String(g.quote||'').length){g.quote=f.quote;}
+    if(String(f.quote||'').length<String(g.quote||'').length){g.quote=f.quote;}
     findings.splice(i,1);}}
 const must=findings.filter(f=>f.level==='must-fix');
   // Precise binding only: claimId -> exact law+article -> element.
@@ -1171,7 +1194,7 @@ for(const trap of LAW_DATA.traps){
 const re=new RegExp(trap.pattern,'g'); let m;
 while((m=re.exec(content))){
 const beforeRaw=content.slice(Math.max(0,m.index-24),m.index); const before=beforeRaw.split(/[。；]/).pop();
-const after=content.slice(m.index+m[0].length,m.index+m[0].length+16).split(/[。；]/)[0]; if(/(不適用|不一定|未必|排除|不得|不能|不可|無七日|沒有七日)/.test(before+m[0]+after)&&/(客製|例外|七日|7日)/.test(before+m[0]+after)) continue; if(/(不得|禁止|不應|不可)$/.test(before.trimEnd())||/(不得|禁止|不應)/.test(before)||/(並非|並未|非一律|不一律|不是一律|不當然)/.test(before+m[0])||/^(是|屬)?(違法的|違法|不合法|不被允許)/.test(after.trim())) continue;
+const after=content.slice(m.index+m[0].length,m.index+m[0].length+16).split(/[。；]/)[0]; if(/(不適用|不一定|未必|排除|不得|不能|不可|無七日|沒有七日)/.test(before+m[0]+after)&&/(客製|例外|七日|7日)/.test(before+m[0]+after)) continue; if(/(不得|禁止|不應|不可)$/.test(before.trimEnd())||/(不得|禁止|不應)/.test(before)||/(並不是|不是必須|不代表|並不代表|並非|並未|非一律|不一律|不是一律|不當然)/.test(before+m[0])||/^(是|屬)?(違法的|違法|不合法|不被允許)/.test(after.trim())) continue;
 const trapRefs=[...trap.law.matchAll(/(民法|勞動基準法|刑事訴訟法|消費者保護法|刑法|租賃住宅市場發展及管理條例|性別平等工作法|就業服務法|個人資料保護法|食品安全衛生管理法|跟蹤騷擾防制法|涉外民事法律適用法)第([0-9]+(?:-[0-9]+)?)條/g)].map(x=>({law:x[1],article:x[2]}));
 add('must-fix',trap.issue+'（'+trap.law+'）',m[0],'依官方條文修正，附 law.moj.gov.tw 連結',trapRefs.length?{law:trapRefs[0].law,article:trapRefs[0].article,articles:trapRefs,element:trap.issue,source:'trap'}:{source:'trap'}); break;
 }
