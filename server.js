@@ -6,7 +6,7 @@ const { URL} = require('url');
 const zlib=require('zlib');
 
 const PORT = process.env.PORT || 3000;
-const VERSION='2026-12-22.30';
+const VERSION='2026-12-23.31';
 const ROOT = __dirname;
 const LAW_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'laws.json'), 'utf8'));
 const OFFICIAL_RE = /(^|\.)(gov\.tw|edu\.tw|gov|edu|org\.tw)$/i;
@@ -409,7 +409,7 @@ function detectContradictions(content,add){
     // then a stated grand total （合計九萬元；若再加一萬元獎金，總額是
     // 十一萬元）. Chinese and Arabic numerals; the monthly rate that
     // produced the subtotal is never added again.
-    const cross=content.match(new RegExp('(?:合計|總計|小計|共計|共)\\s*(?:為|是)?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬億]+)\\s*元[^。]{0,60}?(?:再加|另加|加上|加)\\s*([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬億]+)\\s*元[^。；]{0,30}?(?:總額|合計|總共|總計)\\s*(?:為|是)?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬億]+)\\s*元'));
+    const cross=content.match(new RegExp('(?:合計|總計|小計|共計|共)\\s*(?:為|是)?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬億]+)\\s*元[^。]{0,60}?(?:再加|另加|加上|加|另有[^，。；]{0,8}?|還有[^，。；]{0,8}?)\\s*([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬億]+)\\s*元[^。；]{0,30}?(?:總額|合計|總共|總計)\\s*(?:為|是)?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?|[零一二兩三四五六七八九十百千萬億]+)\\s*元'));
     if(cross){const sub=mv(cross[1]),addAmt=mv(cross[2]),stated=mv(cross[3]);
       if(sub!=null&&addAmt!=null&&stated!=null&&Math.abs(sub+addAmt-stated)>0.01)
         add('must-fix',`計算錯誤：小計 ${sub} 元加 ${addAmt} 元應為 ${sub+addAmt} 元，不是 ${stated} 元`,cross[0],moneyFix(cross[0]));}
@@ -597,6 +597,7 @@ function detectLegalContradictions(content,add){
     const disasterGuard=/(天災|事變|突發事件)/.test(sent);
     const hoursNear=(clause,re)=>{const m=clause.match(re);return m?num(m[1]):null;};
     for(const clause of clauses){
+      const clauseNegated=/(並不是|不是必須|並不代表|不是|並非|並未|非一律|不一律|不代表|不當然|不一定|不得|禁止|不可|不能|不應|沒有|未必)/.test(clause);
       const isTotal=/(合計|總計|加總|總工時|總時數)/.test(clause)&&/(工時|工作時間|上班時間|延長|加班|每日|每天|一日|一天)/.test(clause);
       if(isTotal&&/(每日|每天|一日|一天|當日)/.test(clause)){
         const v=hoursNear(clause,new RegExp(`(?:合計|總計|加總|總工時|總時數)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`))
@@ -609,22 +610,22 @@ function detectLegalContradictions(content,add){
       if(!flexGuard&&!isTotal){
         const dv=hoursNear(clause,new RegExp(`(?:每日|每天|一日|一天)[^。；]{0,10}?(?:正常工時|正常工作時間|正常上班時間|正常工作|一般工時|一般工作時間)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`))
               ??hoursNear(clause,new RegExp(`(?:正常工時|正常工作時間|正常上班時間|正常工作|一般工時|一般工作時間)[^。；]{0,8}?(?:每日|每天|一日|一天)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`));
-        if(dv!=null&&dv>8&&!negated&&!assertsViolation)
+        if(dv!=null&&dv>8&&!clauseNegated&&!assertsViolation)
           legal(`法律錯誤：正常工時每日不得超過8小時，不是${dv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條','勞動基準法','30','每日正常工時上限');
         const wv=hoursNear(clause,new RegExp(`(?:每週|每星期|一週|一星期)[^。；]{0,10}?(?:正常工時|正常工作時間|正常上班時間|正常工作|一般工時|一般工作時間)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`))
               ??hoursNear(clause,new RegExp(`(?:正常工時|正常工作時間|正常上班時間|正常工作|一般工時|一般工作時間)[^。；]{0,8}?(?:每週|每星期|一週|一星期)[^。；0-9一二三四五六七八九十]{0,14}(${NUM})\\s*(?:個)?小時`))
               ??(/(正常工時|正常工作時間|正常上班時間)/.test(sent)?hoursNear(clause,new RegExp(`(?:每週|每星期|一週|一星期)\\s*(${NUM})\\s*(?:個)?小時`)):null);
-        if(wv!=null&&wv>40&&!negated&&!assertsViolation)
+        if(wv!=null&&wv>40&&!clauseNegated&&!assertsViolation)
           legal(`法律錯誤：正常工時每週不得超過40小時，不是${wv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條','勞動基準法','30','每週正常工時上限');
         // Paraphrases: 每天正常工作9小時 / 一天9小時 in a normal-work sentence.
         if(dv==null&&/(正常|一般)/.test(sent)&&/(工時|工作|上班)/.test(clause)){
           const bv=hoursNear(clause,new RegExp(`(?:每天|每日|一天|一日)[^。；0-9一二三四五六七八九十]{0,8}(${NUM})\\s*(?:個)?小時`));
-          if(bv!=null&&bv>8&&!negated&&!assertsViolation&&!/(加班|延長)/.test(clause))
+          if(bv!=null&&bv>8&&!clauseNegated&&!assertsViolation&&!/(加班|延長)/.test(clause))
             legal(`法律錯誤：正常工時每日不得超過8小時，不是${bv}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條','勞動基準法','30','每日正常工時上限');
         }
         if(wv==null&&/(正常|一般)/.test(sent)&&/(工時|工作|上班)/.test(clause)){
           const bw=hoursNear(clause,new RegExp(`(?:每週|每星期|一週|一星期)[^。；0-9一二三四五六七八九十]{0,8}(${NUM})\\s*(?:個)?小時`));
-          if(bw!=null&&bw>40&&!negated&&!assertsViolation&&!/(加班|延長)/.test(clause))
+          if(bw!=null&&bw>40&&!clauseNegated&&!assertsViolation&&!/(加班|延長)/.test(clause))
             legal(`法律錯誤：正常工時每週不得超過40小時，不是${bw}小時（勞動基準法第30條）`,sent,'改為每日8小時、每週40小時；延長工時另依第32條','勞動基準法','30','每週正常工時上限');
         }
       }
@@ -896,6 +897,19 @@ function detectLegalContradictions(content,add){
       legal('法律錯誤：告訴乃論之罪應自知悉犯人時起於6個月內告訴，超過6個月即逾告訴期間（刑事訴訟法第237條）',sent,'改為知悉犯人時起6個月內提出告訴','刑事訴訟法','237','告訴期間');
     if(/(告訴期間|六個月|6個月)[^。；]{0,16}(屆滿前|期滿前|到期前)[^。；]{0,10}(不得|不能|不可|不許)[^。；]{0,8}告訴/.test(sent237))
       legal('法律錯誤：告訴期間是知悉犯人起6個月內之最遲期限，期間內即可告訴（刑事訴訟法第237條）',sent,'改為6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
+    // Inverted period paraphrases: 不可在六個月期限內告訴／必須期限屆滿
+    // 才能告訴／不到六個月不能提告／六個月是最短等待期間. Clause-level
+    // with a denial guard so 不是最短等待期間／不必等屆滿 never fires.
+    if(/(告訴乃論|知悉犯人|提出告訴|告訴期間|告訴|提告)/.test(sent237)
+       &&clauses237.some(cl=>
+          (/(不可|不能|不得|不許|無法)[^。；]{0,10}(六|6)\s*個月(期限|期間)?內[^。；]{0,8}(告訴|提告)/.test(cl)
+           ||/(不到|未滿|未達|不足)\s*(六|6)\s*個月[^。；]{0,12}(不能|不可|不得|無法|不許)[^。；]{0,8}(告訴|提告)/.test(cl)
+           ||/(六|6)\s*個月[^。；]{0,10}(最短|最低|至少)[^。；]{0,8}(等待|期間|期限)/.test(cl)
+           ||/(最短|最低)等待(期間|期限)/.test(cl)
+           ||/(必須|須|需要|要|只能|僅能|才)[^。；]{0,10}(期限|期間|六個月|6個月)(屆滿|期滿|到期|屆至|滿)[^。；]{0,8}才(能|可|得)?[^。；]{0,8}(告訴|提告)/.test(cl)
+           ||/(期限|期間)(屆滿|期滿|到期)才(能|可|得)?[^。；]{0,8}(告訴|提告)/.test(cl))
+          &&!/(不是|並非|並未|不必|不用|無須|無需|不須|非)[^。；]{0,14}(最短|最低|期限屆滿|期滿|屆滿|六個月|6個月|不可|不能)/.test(cl)))
+      legal('法律錯誤：告訴乃論之罪應自知悉犯人時起於6個月內告訴，6個月是最遲期限不是最短等待期間，期間內即可告訴、不是期限屆滿才能告訴（刑事訴訟法第237條）',sent,'改為知悉犯人時起6個月內提出告訴','刑事訴訟法','237','告訴期間方向');
     // Seven-day direction, clause-level: 超過七天才可以提出 inverts the
     // period just like 七日後才能解除; a denied clause never fires.
     const sevenDirRe=/(收受商品|接受服務|收到商品|收貨|到貨|收受|收到)[^。；]{0,14}?(七|7)\s*(日|天)\s*(後|以後|之後)\s*(才|始|方)?\s*(能|可|得|可以|能夠)?\s*(解除|退貨|解約|行使|提出|主張|申請)/
